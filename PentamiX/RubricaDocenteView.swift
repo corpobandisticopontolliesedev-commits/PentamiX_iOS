@@ -1,6 +1,7 @@
 import SwiftUI
 import Supabase
 
+// MARK: - Rubrica View
 struct RubricaDocenteView: View {
     let docenteId: String
     let schoolId: String?
@@ -51,7 +52,7 @@ struct RubricaDocenteView: View {
         }
         .task { await fetchAlunni() }
         .sheet(item: $selectedAlunno) { alunno in
-            SchedaAlunnoModal(alunno: alunno, onDismiss: { selectedAlunno = nil }, onSave: { Task { await fetchAlunni(); selectedAlunno = nil } })
+            SchedaAlunnoModal(alunno: alunno, schoolId: schoolId, onDismiss: { selectedAlunno = nil }, onSave: { Task { await fetchAlunni(); selectedAlunno = nil } })
         }
         .sheet(isPresented: $showNewAlunno) {
             ModalNuovoAlunnoDialog(
@@ -88,6 +89,9 @@ struct RubricaDocenteView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("\(a.cognome) \(a.nome)").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.accademiaText)
+                    if a.is_socio == true {
+                        Circle().fill(Color.blue).frame(width: 8, height: 8)
+                    }
                     Spacer()
                     Text(a.stato ?? "Attivo")
                         .font(.system(size: 10, weight: .bold))
@@ -139,11 +143,12 @@ struct RubricaDocenteView: View {
             let aaList: [AnnoAccademico] = try await aaQuery.execute().value
             annoAccademicoCorrente = aaList.first?.anno ?? "2026/2027"
             
+            // Nuova query sicura che estrae i dati completi degli alunni E la tabella associata alunni_referenti
             let result: [AssociazioneDocente] = try await supabase.from("associazioni")
-                .select("alunni(id, nome, cognome, email, cellulare, stato, anno_scheda_firmata, anno_liberatoria_firmata, data_nascita, indirizzo, numero_civico, cap, paese, provincia, nome_genitore, email_genitore, cellulare_genitore, codice_fiscale, luogo_nascita, provincia_nascita, numero_tessera)")
+                .select("alunni(*, alunni_referenti(*))")
                 .eq("docente_id", value: docenteId).execute().value
             self.alunni = result.compactMap { $0.alunni }.sorted { $0.cognome < $1.cognome }
-        } catch { print(error) }
+        } catch { print("Errore fetch alunni: \(error)") }
         loading = false
     }
     
@@ -156,8 +161,10 @@ struct RubricaDocenteView: View {
     }
 }
 
+// MARK: - Modale Editabile Scheda Alunno
 struct SchedaAlunnoModal: View {
     let alunno: AlunnoDettaglio
+    let schoolId: String?
     var onDismiss: () -> Void
     var onSave: () -> Void
     
@@ -173,17 +180,20 @@ struct SchedaAlunnoModal: View {
     @State private var citta: String
     @State private var cap: String
     @State private var prov: String
-    @State private var nomeGenitore: String
-    @State private var emailGenitore: String
-    @State private var cellulareGenitore: String
     @State private var codiceFiscale: String
     @State private var dataNascita: Date
     @State private var luogoNascita: String
     @State private var provNascita: String
     @State private var numeroTessera: String
+    @State private var isSocio: Bool
     
-    init(alunno: AlunnoDettaglio, onDismiss: @escaping () -> Void, onSave: @escaping () -> Void) {
+    // Gestione a 4 Tab per i referenti
+    @State private var referenti: [ReferenteUI]
+    @State private var activeRefIndex = 0
+    
+    init(alunno: AlunnoDettaglio, schoolId: String?, onDismiss: @escaping () -> Void, onSave: @escaping () -> Void) {
         self.alunno = alunno
+        self.schoolId = schoolId
         self.onDismiss = onDismiss
         self.onSave = onSave
         
@@ -196,16 +206,33 @@ struct SchedaAlunnoModal: View {
         _citta = State(initialValue: alunno.paese ?? "")
         _cap = State(initialValue: alunno.cap ?? "")
         _prov = State(initialValue: alunno.provincia ?? "")
-        _nomeGenitore = State(initialValue: alunno.nome_genitore ?? "")
-        _emailGenitore = State(initialValue: alunno.email_genitore ?? "")
-        _cellulareGenitore = State(initialValue: alunno.cellulare_genitore ?? "")
         _codiceFiscale = State(initialValue: alunno.codice_fiscale ?? "")
         _luogoNascita = State(initialValue: alunno.luogo_nascita ?? "")
         _provNascita = State(initialValue: alunno.provincia_nascita ?? "")
         _numeroTessera = State(initialValue: alunno.numero_tessera ?? "")
+        _isSocio = State(initialValue: alunno.is_socio ?? false)
         
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
         _dataNascita = State(initialValue: df.date(from: alunno.data_nascita ?? "") ?? Date())
+        
+        // Inizializza i 4 referenti
+        let ruoli = ["Genitore 1", "Genitore 2", "Tutore 1", "Tutore 2"]
+        var initialRefs = ruoli.map { ReferenteUI(ruolo: $0, nome: "", cognome: "", email: "", telefono: "") }
+        
+        if let dbRefs = alunno.alunni_referenti {
+            for dbRef in dbRefs {
+                if let idx = ruoli.firstIndex(of: dbRef.ruolo) {
+                    initialRefs[idx] = ReferenteUI(
+                        ruolo: dbRef.ruolo,
+                        nome: dbRef.nome ?? "",
+                        cognome: dbRef.cognome ?? "",
+                        email: dbRef.email ?? "",
+                        telefono: dbRef.telefono ?? ""
+                    )
+                }
+            }
+        }
+        _referenti = State(initialValue: initialRefs)
     }
     
     var body: some View {
@@ -227,7 +254,7 @@ struct SchedaAlunnoModal: View {
                 VStack(alignment: .leading, spacing: 16) {
                     anagraficaSection
                     residenzaSection
-                    genitoreSection
+                    genitoriSection
                     datiFiscaliSection
                 }.padding(.horizontal).padding(.bottom, 20)
             }
@@ -251,8 +278,9 @@ struct SchedaAlunnoModal: View {
             .disabled(saving || nome.isEmpty || cognome.isEmpty)
             .padding()
         } else {
-            let cellToCall = (alunno.cellulare_genitore?.isEmpty == false) ? alunno.cellulare_genitore : alunno.cellulare
-            if let cell = cellToCall, !cell.isEmpty {
+            // Contatta alunno o primo genitore utile
+            let cellToCall = (!referenti[0].telefono.isEmpty) ? referenti[0].telefono : (!cellulare.isEmpty ? cellulare : nil)
+            if let cell = cellToCall {
                 Button(action: { if let url = URL(string: "tel:\(cell)") { UIApplication.shared.open(url) } }) {
                     HStack {
                         Image(systemName: "phone.fill").foregroundColor(Color(hex: 0x10B981))
@@ -284,10 +312,30 @@ struct SchedaAlunnoModal: View {
     }
     
     @ViewBuilder
-    private var genitoreSection: some View {
-        Text("GENITORE / REFERENTE").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed).padding(.top, 8)
-        EditableTextField(label: "Nome Genitore", text: $nomeGenitore, isEditing: isEditing)
-        HStack { EditableTextField(label: "Email Genitore", text: $emailGenitore, isEditing: isEditing, keyboardType: .emailAddress); EditableTextField(label: "Cellulare Genitore", text: $cellulareGenitore, isEditing: isEditing, keyboardType: .phonePad) }
+    private var genitoriSection: some View {
+        Text("GENITORI / TUTORI (REFERENTI)").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed).padding(.top, 8)
+        VStack(spacing: 8) {
+            Picker("Referente", selection: $activeRefIndex) {
+                Text("Genitore 1").tag(0)
+                Text("Genitore 2").tag(1)
+                Text("Tutore 1").tag(2)
+                Text("Tutore 2").tag(3)
+            }
+            .pickerStyle(SegmentedPickerStyle())
+            .padding(.bottom, 4)
+            .disabled(!isEditing && referenti.allSatisfy { $0.nome.isEmpty && $0.email.isEmpty })
+            
+            HStack {
+                EditableTextField(label: "Nome", text: $referenti[activeRefIndex].nome, isEditing: isEditing)
+                EditableTextField(label: "Cognome", text: $referenti[activeRefIndex].cognome, isEditing: isEditing)
+            }
+            EditableTextField(label: "Email Genitore", text: $referenti[activeRefIndex].email, isEditing: isEditing, keyboardType: .emailAddress)
+            EditableTextField(label: "Cellulare Genitore", text: $referenti[activeRefIndex].telefono, isEditing: isEditing, keyboardType: .phonePad)
+        }
+        .padding()
+        .background(Theme.accademiaInput)
+        .cornerRadius(12)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.gray.opacity(0.2), lineWidth: 1))
     }
     
     @ViewBuilder
@@ -297,6 +345,9 @@ struct SchedaAlunnoModal: View {
         dataNascitaField
         HStack { EditableTextField(label: "Luogo di Nascita", text: $luogoNascita, isEditing: isEditing); EditableTextField(label: "Prov.", text: $provNascita, isEditing: isEditing).frame(width: 60) }
         EditableTextField(label: "Numero Tessera", text: $numeroTessera, isEditing: isEditing)
+        if isEditing {
+            Toggle("Iscrivi al Libro Soci", isOn: $isSocio).foregroundColor(Theme.accademiaText).padding(.vertical, 8)
+        }
     }
     
     @ViewBuilder
@@ -328,11 +379,36 @@ struct SchedaAlunnoModal: View {
                     email: email.isEmpty ? nil : email, cellulare: cellulare.isEmpty ? nil : cellulare,
                     indirizzo: indirizzo.isEmpty ? nil : indirizzo, numero_civico: nCivico.isEmpty ? nil : nCivico,
                     cap: cap.isEmpty ? nil : cap, paese: citta.isEmpty ? nil : citta, provincia: prov.isEmpty ? nil : prov,
-                    nome_genitore: nomeGenitore.isEmpty ? nil : nomeGenitore, email_genitore: emailGenitore.isEmpty ? nil : emailGenitore, cellulare_genitore: cellulareGenitore.isEmpty ? nil : cellulareGenitore,
                     codice_fiscale: codiceFiscale.isEmpty ? nil : codiceFiscale, data_nascita: df.string(from: dataNascita),
-                    luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera
+                    luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera,
+                    is_socio: isSocio
                 )
+                
+                // 1. Aggiorna dati principali
                 try await supabase.from("alunni").update(payload).eq("id", value: alunno.id).execute()
+                
+                // 2. Sincronizza referenti (elimina i vecchi, inserisci i nuovi compilati)
+                // Usiamo AnyCodable per ignorare l'errore se la tabella fosse già vuota
+                let _: String? = try? await supabase.from("alunni_referenti").delete().eq("alunno_id", value: alunno.id).execute().value
+                
+                var refsToInsert: [ReferenteInsertUpdate] = []
+                for r in referenti {
+                    if !r.nome.isEmpty || !r.cognome.isEmpty || !r.email.isEmpty || !r.telefono.isEmpty {
+                        refsToInsert.append(ReferenteInsertUpdate(
+                            alunno_id: alunno.id, school_id: schoolId, ruolo: r.ruolo,
+                            nome: r.nome.isEmpty ? nil : r.nome,
+                            cognome: r.cognome.isEmpty ? nil : r.cognome,
+                            email: r.email.isEmpty ? nil : r.email,
+                            telefono: r.telefono.isEmpty ? nil : r.telefono,
+                            utente_id: nil
+                        ))
+                    }
+                }
+                
+                if !refsToInsert.isEmpty {
+                    let _: String = try await supabase.from("alunni_referenti").insert(refsToInsert).execute().value
+                }
+                
                 isEditing = false
                 onSave()
             } catch { print("Update Error: \(error)") }
@@ -365,6 +441,7 @@ struct EditableTextField: View {
     }
 }
 
+// MARK: - Modale Inserimento Nuovo Alunno
 struct ModalNuovoAlunnoDialog: View {
     let schoolId: String?
     let docenteId: String?
@@ -373,8 +450,17 @@ struct ModalNuovoAlunnoDialog: View {
     
     @State private var nome = ""; @State private var cognome = ""; @State private var email = ""; @State private var cellulare = ""
     @State private var indirizzo = ""; @State private var nCivico = ""; @State private var citta = ""; @State private var cap = ""; @State private var prov = ""
-    @State private var nomeGenitore = ""; @State private var emailGenitore = ""; @State private var cellulareGenitore = ""
     @State private var codiceFiscale = ""; @State private var dataNascita = Date(); @State private var luogoNascita = ""; @State private var provNascita = ""; @State private var numeroTessera = ""
+    @State private var isSocio = false
+    
+    @State private var referenti: [ReferenteUI] = [
+        ReferenteUI(ruolo: "Genitore 1", nome: "", cognome: "", email: "", telefono: ""),
+        ReferenteUI(ruolo: "Genitore 2", nome: "", cognome: "", email: "", telefono: ""),
+        ReferenteUI(ruolo: "Tutore 1", nome: "", cognome: "", email: "", telefono: ""),
+        ReferenteUI(ruolo: "Tutore 2", nome: "", cognome: "", email: "", telefono: "")
+    ]
+    @State private var activeRefIndex = 0
+    
     @State private var saving = false; @State private var errorMsg: String? = nil
     
     var body: some View {
@@ -397,10 +483,18 @@ struct ModalNuovoAlunnoDialog: View {
                         TextField("Provincia", text: $prov).foregroundColor(Theme.accademiaText)
                     }.listRowBackground(Theme.accademiaInput)
                     
-                    Section(header: Text("Genitore / Referente").foregroundColor(Theme.accademiaRed)) {
-                        TextField("Nome Genitore", text: $nomeGenitore).foregroundColor(Theme.accademiaText)
-                        TextField("Email", text: $emailGenitore).keyboardType(.emailAddress).autocapitalization(.none).foregroundColor(Theme.accademiaText)
-                        TextField("Cellulare", text: $cellulareGenitore).keyboardType(.phonePad).foregroundColor(Theme.accademiaText)
+                    Section(header: Text("Genitori / Tutori (Referenti)").foregroundColor(Theme.accademiaRed)) {
+                        Picker("Referente", selection: $activeRefIndex) {
+                            Text("Genitore 1").tag(0)
+                            Text("Genitore 2").tag(1)
+                            Text("Tutore 1").tag(2)
+                            Text("Tutore 2").tag(3)
+                        }.pickerStyle(SegmentedPickerStyle())
+                        
+                        TextField("Nome", text: $referenti[activeRefIndex].nome).foregroundColor(Theme.accademiaText)
+                        TextField("Cognome", text: $referenti[activeRefIndex].cognome).foregroundColor(Theme.accademiaText)
+                        TextField("Email", text: $referenti[activeRefIndex].email).keyboardType(.emailAddress).autocapitalization(.none).foregroundColor(Theme.accademiaText)
+                        TextField("Telefono", text: $referenti[activeRefIndex].telefono).keyboardType(.phonePad).foregroundColor(Theme.accademiaText)
                     }.listRowBackground(Theme.accademiaInput)
                     
                     Section(header: Text("Dati Fiscali").foregroundColor(Theme.accademiaRed)) {
@@ -409,6 +503,7 @@ struct ModalNuovoAlunnoDialog: View {
                         TextField("Luogo Nascita", text: $luogoNascita).foregroundColor(Theme.accademiaText)
                         TextField("Prov. Nascita", text: $provNascita).foregroundColor(Theme.accademiaText)
                         TextField("Numero Tessera", text: $numeroTessera).foregroundColor(Theme.accademiaText)
+                        Toggle("Iscrivi al Libro Soci", isOn: $isSocio).foregroundColor(Theme.accademiaText)
                     }.listRowBackground(Theme.accademiaInput)
                 }
                 .scrollContentBackground(.hidden)
@@ -435,12 +530,34 @@ struct ModalNuovoAlunnoDialog: View {
                     email: email.isEmpty ? nil : email, cellulare: cellulare.isEmpty ? nil : cellulare, stato: "Attivo", school_id: schoolId,
                     indirizzo: indirizzo.isEmpty ? nil : indirizzo, numero_civico: nCivico.isEmpty ? nil : nCivico, cap: cap.isEmpty ? nil : cap,
                     paese: citta.isEmpty ? nil : citta, provincia: prov.isEmpty ? nil : prov,
-                    nome_genitore: nomeGenitore.isEmpty ? nil : nomeGenitore, email_genitore: emailGenitore.isEmpty ? nil : emailGenitore, cellulare_genitore: cellulareGenitore.isEmpty ? nil : cellulareGenitore,
-                    codice_fiscale: codiceFiscale.isEmpty ? nil : codiceFiscale, data_nascita: df.string(from: dataNascita), luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera
+                    codice_fiscale: codiceFiscale.isEmpty ? nil : codiceFiscale, data_nascita: df.string(from: dataNascita), luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera, is_socio: isSocio
                 )
+                
+                // 1. Inserisci alunno
                 let result: [AlunnoDettaglio] = try await supabase.from("alunni").insert(payload).select().execute().value
                 if let nuovo = result.first {
+                    
+                    // 2. Inserisci associazione col docente
                     if let dId = docenteId { try await supabase.from("associazioni").insert(AssociazioneInsert(alunno_id: nuovo.id, docente_id: dId)).execute() }
+                    
+                    // 3. Inserisci referenti compilati
+                    var refsToInsert: [ReferenteInsertUpdate] = []
+                    for r in referenti {
+                        if !r.nome.isEmpty || !r.cognome.isEmpty || !r.email.isEmpty || !r.telefono.isEmpty {
+                            refsToInsert.append(ReferenteInsertUpdate(
+                                alunno_id: nuovo.id, school_id: schoolId, ruolo: r.ruolo,
+                                nome: r.nome.isEmpty ? nil : r.nome,
+                                cognome: r.cognome.isEmpty ? nil : r.cognome,
+                                email: r.email.isEmpty ? nil : r.email,
+                                telefono: r.telefono.isEmpty ? nil : r.telefono,
+                                utente_id: nil
+                            ))
+                        }
+                    }
+                    if !refsToInsert.isEmpty {
+                        let _: String = try await supabase.from("alunni_referenti").insert(refsToInsert).execute().value
+                    }
+                    
                     onSave(nuovo)
                 }
             } catch { errorMsg = error.localizedDescription }

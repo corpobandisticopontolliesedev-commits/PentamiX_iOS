@@ -1,6 +1,12 @@
 import SwiftUI
 import Supabase
 
+// Modello locale per la verifica veloce dello stato utente senza conflitti
+struct CVUtenteLoginCheck: Codable {
+    let ruolo: String?
+    let stato: String?
+}
+
 struct ContentView: View {
     @State private var currentRole: String? = nil
     @State private var isCheckingRole = true
@@ -19,13 +25,23 @@ struct ContentView: View {
                         currentRole = ruolo
                     })
                 } else if currentRole == "Docente" {
-                    DocenteDashboardView(onLogout: {
-                        currentRole = nil
-                    })
+                    DocenteDashboardView(
+                        onLogout: {
+                            currentRole = nil
+                        },
+                        onSwitchRole: { nuovoRuolo in
+                            currentRole = nuovoRuolo
+                        }
+                    )
                 } else {
-                    AlunnoDashboardView(onLogout: {
-                        currentRole = nil
-                    })
+                    AlunnoDashboardView(
+                        onLogout: {
+                            currentRole = nil
+                        },
+                        onSwitchRole: { nuovoRuolo in
+                            currentRole = nuovoRuolo
+                        }
+                    )
                 }
             }
         }
@@ -40,16 +56,20 @@ struct ContentView: View {
             let session = try await supabase.auth.session
             let user = session.user
             
-            let profili: [Utente] = try await supabase.from("utenti")
-                .select()
+            let profili: [CVUtenteLoginCheck] = try await supabase.from("utenti")
+                .select("ruolo, stato")
                 .eq("id", value: user.id.uuidString)
                 .execute()
                 .value
             
             if let profilo = profili.first, profilo.stato != "Inattivo" {
-                currentRole = profilo.ruolo
+                // Leggiamo il Ruolo Attivo dalle preferenze; se non esiste, usiamo il Ruolo Base
+                let savedRole = UserDefaults.standard.string(forKey: "accademia_active_role")
+                currentRole = savedRole ?? profilo.ruolo
             } else {
+                // Utente inattivo o non trovato: eseguiamo un log-off pulito
                 try? await supabase.auth.signOut()
+                UserDefaults.standard.removeObject(forKey: "accademia_active_role")
                 currentRole = nil
             }
         } catch {

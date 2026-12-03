@@ -1,6 +1,7 @@
 import SwiftUI
 import Supabase
 
+// MARK: - Agenda View
 struct AgendaDocenteView: View {
     let docenteId: String
     let schoolId: String?
@@ -89,8 +90,10 @@ struct AgendaDocenteView: View {
         }
     }
     
+    // Il return esplicito risolve l'errore "Type '()' cannot conform to 'View'"
     private func agendaRow(for l: LezioneCompleta) -> some View {
         let isGruppo = l.tipi_lezioni?.modalita == "Collettiva"
+        
         return Button(action: { editingLezione = l; showEventModal = true }) {
             HStack(alignment: .center) {
                 VStack {
@@ -158,6 +161,7 @@ struct AgendaDocenteView: View {
     }
 }
 
+// MARK: - Modale Evento (Complex)
 struct ModalEventoDialog: View {
     let lezione: LezioneCompleta
     let schoolId: String?
@@ -267,7 +271,7 @@ struct ModalEventoDialog: View {
                             TextField("", text: $durata)
                                 .multilineTextAlignment(.trailing)
                                 .disabled(true)
-                                .foregroundColor(Theme.accademiaMuted) 
+                                .foregroundColor(Theme.accademiaMuted)
                         }
                     }.listRowBackground(Theme.accademiaInput).foregroundColor(Theme.accademiaText)
                     

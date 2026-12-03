@@ -1,6 +1,23 @@
 import SwiftUI
 import Supabase
 
+// --- MODELLI DI SUPPORTO LOGIN ---
+struct LVUtenteDashboardData: Codable {
+    let id: String?
+    let ruolo: String?
+    let stato: String?
+    let link_docente_id: String?
+    let link_alunno_id: String?
+}
+
+struct LVUtentePonteData: Codable {
+    let alunno_id: String
+}
+
+struct LVStatoAnagrafica: Codable {
+    let stato: String?
+}
+
 struct LoginView: View {
     var onLoginSuccess: (String) -> Void
     
@@ -89,8 +106,8 @@ struct LoginView: View {
             try await supabase.auth.signIn(email: currentEmail, password: password)
             let user = try await supabase.auth.session.user
             
-            let profili: [Utente] = try await supabase.from("utenti")
-                .select()
+            let profili: [LVUtenteDashboardData] = try await supabase.from("utenti")
+                .select("id, ruolo, stato, link_docente_id, link_alunno_id")
                 .eq("id", value: user.id.uuidString)
                 .execute()
                 .value
@@ -109,14 +126,83 @@ struct LoginView: View {
                 return
             }
             
-            if profilo.ruolo == "Admin" || profilo.ruolo == "Gestore" {
+            // Determina le aree mobili disponibili in base ai nuovi link
+            var availableRoles: [String] = []
+            
+            if let _ = profilo.link_docente_id {
+                availableRoles.append("Docente")
+            }
+            if let _ = profilo.link_alunno_id {
+                availableRoles.append("Alunno")
+            }
+            
+            let ponte: [LVUtentePonteData] = (try? await supabase.from("utenti_alunni")
+                .select("alunno_id")
+                .eq("utente_id", value: user.id.uuidString)
+                .execute()
+                .value) ?? []
+                
+            if !ponte.isEmpty {
+                availableRoles.append("Genitore")
+            }
+            
+            if availableRoles.isEmpty {
                 try? await supabase.auth.signOut()
-                errorMessage = "L'app mobile è riservata esclusivamente a Docenti e Alunni."
+                errorMessage = "L'app mobile è riservata a Docenti, Allievi e Genitori."
                 loading = false
                 return
             }
             
-            onLoginSuccess(profilo.ruolo)
+            // CONTROLLO STATO IN TEMPO REALE SULLE ANAGRAFICHE
+            if let linkAlunnoId = profilo.link_alunno_id {
+                let records: [LVStatoAnagrafica] = (try? await supabase.from("alunni")
+                    .select("stato")
+                    .eq("id", value: linkAlunnoId)
+                    .execute()
+                    .value) ?? []
+                    
+                if let primo = records.first, primo.stato == "Inattivo" {
+                    try? await supabase.auth.signOut()
+                    errorMessage = "Accesso negato: l'account alunno risulta inattivo."
+                    loading = false
+                    return
+                }
+            }
+            
+            if let linkDocenteId = profilo.link_docente_id {
+                let records: [LVStatoAnagrafica] = (try? await supabase.from("docenti")
+                    .select("stato")
+                    .eq("id", value: linkDocenteId)
+                    .execute()
+                    .value) ?? []
+                    
+                if let primo = records.first, primo.stato == "Inattivo" {
+                    try? await supabase.auth.signOut()
+                    errorMessage = "Accesso negato: l'account docente risulta inattivo."
+                    loading = false
+                    return
+                }
+            }
+            
+            // Memorizzazione ruolo attivo in UserDefaults
+            var activeRole = UserDefaults.standard.string(forKey: "accademia_active_role")
+            
+            // Se non c'è un ruolo in memoria, o il ruolo in memoria non fa parte dei ruoli disponibili per questo utente
+            if activeRole == nil || !availableRoles.contains(activeRole!) {
+                if let pRuolo = profilo.ruolo, availableRoles.contains(pRuolo) {
+                    activeRole = pRuolo
+                } else {
+                    activeRole = availableRoles.first
+                }
+                UserDefaults.standard.set(activeRole, forKey: "accademia_active_role")
+            }
+            
+            // Richiama la callback passando il ruolo effettivo
+            if let finalRole = activeRole {
+                onLoginSuccess(finalRole)
+            } else {
+                errorMessage = "Errore di inizializzazione del ruolo."
+            }
             
         } catch {
             errorMessage = "Credenziali non valide o errore di connessione."
