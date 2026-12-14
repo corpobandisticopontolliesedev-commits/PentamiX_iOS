@@ -1,7 +1,7 @@
 import SwiftUI
 import Supabase
 
-// MARK: - Rubrica View
+// MARK: - Rubrica View (Allineata a AlunniList.jsx lato Docente)
 struct RubricaDocenteView: View {
     let docenteId: String
     let schoolId: String?
@@ -9,32 +9,102 @@ struct RubricaDocenteView: View {
     
     @State private var alunni: [AlunnoDettaglio] = []
     @State private var searchQuery = ""
+    @State private var filterStato = "Attivo"
     @State private var loading = true
+    
     @State private var selectedAlunno: AlunnoDettaglio? = nil
     @State private var showNewAlunno = false
-    @State private var annoAccademicoCorrente = ""
+    
+    @State private var annoAccademicoCorrente = getCurrentAcademicYear()
+    @State private var annoDataInizio: String? = nil
+    
+    // Prompt pulizia lezioni pianificate al passaggio Attivo -> Inattivo/Sospeso
+    @State private var alunnoPerPuliziaPianificazione: AlunnoDettaglio? = nil
+    @State private var feedbackTitle = ""
+    @State private var feedbackMessage: String? = nil
+    
+    private let statiFiltro: [(val: String, label: String)] = [
+        ("Attivo", "Attivi"),
+        ("", "Tutti"),
+        ("Sospeso", "Sospesi"),
+        ("Inattivo", "Inattivi"),
+        ("Incompleto", "⚠️ Da perfezionare")
+    ]
     
     var filteredAlunni: [AlunnoDettaglio] {
-        if searchQuery.isEmpty { return alunni }
-        return alunni.filter { $0.nome.localizedCaseInsensitiveContains(searchQuery) || $0.cognome.localizedCaseInsensitiveContains(searchQuery) }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return alunni.filter { a in
+            let refString = (a.alunni_referenti ?? [])
+                .map { "\($0.nome ?? "") \($0.cognome ?? "") \($0.email ?? "") \($0.telefono ?? "")" }
+                .joined(separator: " ")
+            let fullSearch = "\(a.nome) \(a.cognome) \(a.email ?? "") \(a.codice_fiscale ?? "") \(refString)".lowercased()
+            let matchSearch = q.isEmpty || fullSearch.contains(q)
+            
+            let matchStato: Bool
+            if filterStato == "Incompleto" {
+                matchStato = (a.codice_fiscale ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            } else if !filterStato.isEmpty {
+                matchStato = (a.stato ?? "Attivo") == filterStato
+            } else {
+                matchStato = true
+            }
+            
+            return matchSearch && matchStato
+        }
     }
     
     var body: some View {
         ZStack {
-            VStack {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(Theme.accademiaMuted)
+            VStack(spacing: 0) {
+                VStack(spacing: 10) {
+                    HStack {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(Theme.accademiaMuted)
+                        
+                        TextField("Cerca alunno, genitore/tutore, CF...", text: $searchQuery)
+                            .foregroundColor(Theme.accademiaText)
+                            .autocapitalization(.none)
+                        
+                        if !searchQuery.isEmpty {
+                            Button(action: { searchQuery = "" }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(Theme.accademiaMuted)
+                            }
+                        }
+                        
+                        Text("\(filteredAlunni.count)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(Theme.accademiaMuted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Theme.accademiaCard)
+                            .cornerRadius(10)
+                    }
+                    .padding(12)
+                    .background(Theme.accademiaInput)
+                    .cornerRadius(12)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accademiaCard, lineWidth: 1))
                     
-                    TextField("Cerca alunno per nome o cognome...", text: $searchQuery)
-                        .foregroundColor(Theme.accademiaText)
-                        .autocapitalization(.none)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(statiFiltro, id: \.val) { item in
+                                let isSel = filterStato == item.val
+                                Button(action: { filterStato = item.val }) {
+                                    Text(item.label)
+                                        .font(.system(size: 12, weight: isSel ? .bold : .medium))
+                                        .foregroundColor(isSel ? .white : Theme.accademiaMuted)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(isSel ? Theme.accademiaRed : Theme.accademiaInput)
+                                        .cornerRadius(16)
+                                }
+                            }
+                        }
+                    }
                 }
-                .padding(12)
-                .background(Theme.accademiaInput)
-                .cornerRadius(12)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.accademiaCard, lineWidth: 1))
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
                 
                 rubricaListContent
             }
@@ -44,22 +114,87 @@ struct RubricaDocenteView: View {
                 HStack {
                     Spacer()
                     Button(action: { showNewAlunno = true }) {
-                        Image(systemName: "plus").font(.system(size: 24, weight: .bold)).foregroundColor(Theme.accademiaText)
-                            .frame(width: 56, height: 56).background(Theme.accademiaRed).clipShape(Circle()).shadow(radius: 4)
+                        Image(systemName: "plus")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundColor(Theme.accademiaText)
+                            .frame(width: 56, height: 56)
+                            .background(Theme.accademiaRed)
+                            .clipShape(Circle())
+                            .shadow(radius: 4)
                     }.padding()
                 }
             }
         }
         .task { await fetchAlunni() }
         .sheet(item: $selectedAlunno) { alunno in
-            SchedaAlunnoModal(alunno: alunno, schoolId: schoolId, onDismiss: { selectedAlunno = nil }, onSave: { Task { await fetchAlunni(); selectedAlunno = nil } })
+            ModalAlunnoDocenteView(
+                alunnoIniziale: alunno,
+                schoolId: schoolId,
+                docenteId: docenteId,
+                annoCorrente: annoAccademicoCorrente,
+                annoDataInizio: annoDataInizio,
+                onDismiss: { selectedAlunno = nil },
+                onSaved: { savedAlunno, originalAlunno in
+                    selectedAlunno = nil
+                    onAlunnoAggiunto(savedAlunno)
+                    Task { await fetchAlunni() }
+                    checkPianificazioneAfterSave(saved: savedAlunno, original: originalAlunno)
+                },
+                onDeleted: {
+                    selectedAlunno = nil
+                    Task { await fetchAlunni() }
+                }
+            )
         }
         .sheet(isPresented: $showNewAlunno) {
-            ModalNuovoAlunnoDialog(
-                schoolId: schoolId, docenteId: docenteId,
+            ModalAlunnoDocenteView(
+                alunnoIniziale: nil,
+                schoolId: schoolId,
+                docenteId: docenteId,
+                annoCorrente: annoAccademicoCorrente,
+                annoDataInizio: annoDataInizio,
                 onDismiss: { showNewAlunno = false },
-                onSave: { a in onAlunnoAggiunto(a); showNewAlunno = false; Task { await fetchAlunni() } }
+                onSaved: { savedAlunno, originalAlunno in
+                    showNewAlunno = false
+                    onAlunnoAggiunto(savedAlunno)
+                    Task { await fetchAlunni() }
+                    checkPianificazioneAfterSave(saved: savedAlunno, original: originalAlunno)
+                },
+                onDeleted: {
+                    showNewAlunno = false
+                    Task { await fetchAlunni() }
+                }
             )
+        }
+        .alert("Elimina Pianificazione Settimanale", isPresented: Binding(
+            get: { alunnoPerPuliziaPianificazione != nil },
+            set: { if !$0 { alunnoPerPuliziaPianificazione = nil } }
+        )) {
+            Button("No, mantienila", role: .cancel) {
+                if let a = alunnoPerPuliziaPianificazione {
+                    feedbackTitle = "Operazione Annullata"
+                    feedbackMessage = "Alunno \((a.stato ?? "inattivo").lowercased()), ma la pianificazione settimanale è stata mantenuta."
+                }
+                alunnoPerPuliziaPianificazione = nil
+            }
+            Button("Sì, elimina pianificazione", role: .destructive) {
+                if let a = alunnoPerPuliziaPianificazione {
+                    alunnoPerPuliziaPianificazione = nil
+                    Task { await eliminaLezioniPianificate(per: a) }
+                }
+            }
+        } message: {
+            if let a = alunnoPerPuliziaPianificazione {
+                Text("L'alunno \(a.nome) \(a.cognome) è stato reso \((a.stato ?? "inattivo").lowercased()). Vuoi eliminare le sue lezioni ricorrenti da tutti i calendari settimanali dei docenti?")
+            }
+        }
+        .alert(feedbackTitle, isPresented: Binding(
+            get: { feedbackMessage != nil },
+            set: { if !$0 { feedbackMessage = nil } }
+        )) {
+            Button("OK") { feedbackMessage = nil }
+        } message: {
+            Text(feedbackMessage ?? "")
         }
     }
     
@@ -68,50 +203,100 @@ struct RubricaDocenteView: View {
         if loading {
             Spacer(); ProgressView().progressViewStyle(CircularProgressViewStyle(tint: Theme.accademiaRed)); Spacer()
         } else if filteredAlunni.isEmpty {
-            Spacer(); Text("Nessun alunno trovato.").foregroundColor(Theme.accademiaMuted); Spacer()
+            Spacer(); Text("Nessun alunno trovato con i filtri attuali.").foregroundColor(Theme.accademiaMuted); Spacer()
         } else {
             ScrollView {
                 VStack(spacing: 12) {
                     ForEach(filteredAlunni) { a in
                         rubricaRow(for: a)
                     }
-                }.padding(.horizontal, 16).padding(.bottom, 80)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 80)
             }
         }
     }
     
     private func rubricaRow(for a: AlunnoDettaglio) -> some View {
-        let u14 = isUnder14(data: a.data_nascita)
+        let u14 = isUnder14(dataNascita: a.data_nascita, referenceDateStr: annoDataInizio)
         let schedaOk = a.anno_scheda_firmata == annoAccademicoCorrente
         let libOk = a.anno_liberatoria_firmata == annoAccademicoCorrente
+        let isIncompleto = (a.codice_fiscale ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let statoVal = a.stato ?? "Attivo"
+        let statoColor: Color = statoVal == "Attivo"
+            ? Color(hex: 0x10B981)
+            : (statoVal == "Sospeso" ? Color(hex: 0xF59E0B) : Color.gray)
+        
+        let fullAddress: String = {
+            guard let ind = a.indirizzo, !ind.isEmpty else { return "" }
+            let civ = (a.numero_civico ?? "").isEmpty ? "" : " \(a.numero_civico!)"
+            let cap = (a.cap ?? "").isEmpty ? "" : "\(a.cap!) "
+            let paese = a.paese ?? ""
+            let prov = (a.provincia ?? "").isEmpty ? "" : " (\(a.provincia!))"
+            return "\(ind)\(civ), \(cap)\(paese)\(prov)".trimmingCharacters(in: .whitespaces)
+        }()
         
         return Button(action: { selectedAlunno = a }) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("\(a.cognome) \(a.nome)").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.accademiaText)
-                    if a.is_socio == true {
-                        Circle().fill(Color.blue).frame(width: 8, height: 8)
+                HStack(alignment: .center) {
+                    HStack(spacing: 6) {
+                        Text("\(a.cognome) \(a.nome)")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(Theme.accademiaText)
+                            .lineLimit(1)
+                        if a.is_socio == true {
+                            Circle().fill(Color.blue).frame(width: 8, height: 8)
+                        }
                     }
                     Spacer()
-                    Text(a.stato ?? "Attivo")
+                    Text(statoVal)
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(a.stato == "Sospeso" ? Color(hex: 0xF59E0B) : Color(hex: 0x10B981))
-                        .padding(.horizontal, 8).padding(.vertical, 2)
-                        .background(a.stato == "Sospeso" ? Color(hex: 0xF59E0B).opacity(0.2) : Color(hex: 0x10B981).opacity(0.2))
+                        .foregroundColor(statoColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(statoColor.opacity(0.2))
                         .cornerRadius(16)
                 }
                 
-                if let ind = a.indirizzo, !ind.isEmpty {
-                    Text("\(ind) \(a.numero_civico ?? ""), \(a.cap ?? "") \(a.paese ?? "")")
-                        .font(.system(size: 11)).foregroundColor(Theme.accademiaMuted)
+                if isIncompleto {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10))
+                        Text("DA PERFEZIONARE (SENZA CF)")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundColor(Color(hex: 0xF59E0B))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(hex: 0x78350F).opacity(0.35))
+                    .cornerRadius(6)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: 0xD97706).opacity(0.5), lineWidth: 1))
+                }
+                
+                if !fullAddress.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "mappin.and.ellipse").font(.system(size: 10))
+                        Text(fullAddress).lineLimit(1)
+                    }
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.accademiaMuted)
                 }
                 
                 HStack(spacing: 16) {
                     if let cell = a.cellulare, !cell.isEmpty {
-                        HStack(spacing: 4) { Image(systemName: "phone.fill"); Text(cell) }.font(.system(size: 12)).foregroundColor(Theme.accademiaMuted)
+                        HStack(spacing: 4) {
+                            Image(systemName: "phone.fill")
+                            Text(cell).lineLimit(1)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.accademiaMuted)
                     }
                     if let email = a.email, !email.isEmpty {
-                        HStack(spacing: 4) { Image(systemName: "envelope.fill"); Text(String(email.prefix(15)) + "...") }.font(.system(size: 12)).foregroundColor(Theme.accademiaMuted)
+                        HStack(spacing: 4) {
+                            Image(systemName: "envelope.fill")
+                            Text(email).lineLimit(1)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(hex: 0x60A5FA))
                     }
                 }
                 
@@ -119,20 +304,52 @@ struct RubricaDocenteView: View {
                     Spacer()
                     HStack(spacing: 4) {
                         Image(systemName: schedaOk ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundColor(schedaOk ? Color(hex: 0x10B981) : Theme.accademiaRed).font(.system(size: 12))
-                        Text("Iscriz.").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.accademiaMuted)
+                            .foregroundColor(schedaOk ? Color(hex: 0x10B981) : Theme.accademiaRed)
+                            .font(.system(size: 12))
+                        Text("Iscriz.")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(Theme.accademiaMuted)
                     }
                     if u14 {
                         HStack(spacing: 4) {
                             Image(systemName: libOk ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundColor(libOk ? Color(hex: 0x10B981) : Color(hex: 0xF59E0B)).font(.system(size: 12))
-                            Text("Lib. U14").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.accademiaMuted)
-                        }.padding(.leading, 12)
+                                .foregroundColor(libOk ? Color(hex: 0x10B981) : Color(hex: 0xF59E0B))
+                                .font(.system(size: 12))
+                            Text("Lib. U14")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(Theme.accademiaMuted)
+                        }
+                        .padding(.leading, 12)
                     }
                 }
             }
-            .padding(16).background(Theme.accademiaInput).cornerRadius(12)
+            .padding(16)
+            .background(Theme.accademiaInput)
+            .cornerRadius(12)
         }.buttonStyle(PlainButtonStyle())
+    }
+    
+    func checkPianificazioneAfterSave(saved: AlunnoDettaglio, original: AlunnoDettaglio?) {
+        let origStato = original?.stato ?? "Attivo"
+        let newStato = saved.stato ?? "Attivo"
+        if original != nil && origStato == "Attivo" && (newStato == "Inattivo" || newStato == "Sospeso") {
+            alunnoPerPuliziaPianificazione = saved
+        }
+    }
+    
+    func eliminaLezioniPianificate(per alunno: AlunnoDettaglio) async {
+        do {
+            try await supabase.from("registro")
+                .delete()
+                .eq("alunno_id", value: alunno.id)
+                .eq("stato_lezione", value: "Pianificata")
+                .execute()
+            feedbackTitle = "Completato"
+            feedbackMessage = "Alunno \((alunno.stato ?? "inattivo").lowercased()) e pianificazione eliminata con successo."
+        } catch {
+            feedbackTitle = "Errore Eliminazione"
+            feedbackMessage = error.localizedDescription
+        }
     }
     
     func fetchAlunni() async {
@@ -141,427 +358,893 @@ struct RubricaDocenteView: View {
             var aaQuery = supabase.from("anni_accademici").select().eq("is_current", value: true)
             if let sid = schoolId { aaQuery = aaQuery.eq("school_id", value: sid) }
             let aaList: [AnnoAccademico] = try await aaQuery.execute().value
-            annoAccademicoCorrente = aaList.first?.anno ?? "2026/2027"
+            if let currentAA = aaList.first {
+                annoAccademicoCorrente = currentAA.anno
+                annoDataInizio = currentAA.data_inizio
+            } else {
+                annoAccademicoCorrente = getCurrentAcademicYear()
+                let startY = annoAccademicoCorrente.split(separator: "/").first.map(String.init) ?? "\(Calendar.current.component(.year, from: Date()))"
+                annoDataInizio = "\(startY)-09-01"
+            }
             
-            // Nuova query sicura che estrae i dati completi degli alunni E la tabella associata alunni_referenti
             let result: [AssociazioneDocente] = try await supabase.from("associazioni")
-                .select("alunni(*, alunni_referenti(*))")
-                .eq("docente_id", value: docenteId).execute().value
-            self.alunni = result.compactMap { $0.alunni }.sorted { $0.cognome < $1.cognome }
-        } catch { print("Errore fetch alunni: \(error)") }
+                .select("alunni(*, alunni_referenti(*), associazioni(docente_id, docenti(id, nome, cognome, strumento, stato)))")
+                .eq("docente_id", value: docenteId)
+                .execute()
+                .value
+            
+            self.alunni = result.compactMap { $0.alunni }.sorted {
+                let cmp = $0.cognome.localizedCaseInsensitiveCompare($1.cognome)
+                return cmp == .orderedSame
+                    ? $0.nome.localizedCaseInsensitiveCompare($1.nome) == .orderedAscending
+                    : cmp == .orderedAscending
+            }
+        } catch {
+            print("Errore fetch alunni: \(error)")
+        }
         loading = false
     }
-    
-    func isUnder14(data: String?) -> Bool {
-        guard let data = data else { return false }
-        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-        guard let date = df.date(from: data) else { return false }
-        let age = Calendar.current.dateComponents([.year], from: date, to: Date()).year ?? 0
-        return age < 14
-    }
 }
 
-// MARK: - Modale Editabile Scheda Alunno
-struct SchedaAlunnoModal: View {
-    let alunno: AlunnoDettaglio
+// MARK: - Modale Unificato Gestione Alunno (Allineato a ModalAlunno.jsx lato Docente)
+struct ModalAlunnoDocenteView: View {
+    let alunnoIniziale: AlunnoDettaglio?
     let schoolId: String?
+    let docenteId: String
+    let annoCorrente: String
+    let annoDataInizio: String?
     var onDismiss: () -> Void
-    var onSave: () -> Void
+    var onSaved: (AlunnoDettaglio, AlunnoDettaglio?) -> Void
+    var onDeleted: () -> Void
     
-    @State private var isEditing = false
-    @State private var saving = false
+    // Tab in creazione: "search" vs "form"
+    @State private var activeTab: String
+    @State private var isEditing: Bool
     
-    @State private var nome: String
-    @State private var cognome: String
-    @State private var email: String
-    @State private var cellulare: String
-    @State private var indirizzo: String
-    @State private var nCivico: String
-    @State private var citta: String
-    @State private var cap: String
-    @State private var prov: String
-    @State private var codiceFiscale: String
-    @State private var dataNascita: Date
-    @State private var luogoNascita: String
-    @State private var provNascita: String
-    @State private var numeroTessera: String
-    @State private var isSocio: Bool
+    // Ricerca esistente
+    @State private var searchQuery = ""
+    @State private var searchResults: [AlunnoDettaglio] = []
+    @State private var searching = false
+    @State private var searchError: String? = nil
     
-    // Gestione a 4 Tab per i referenti
-    @State private var referenti: [ReferenteUI]
-    @State private var activeRefIndex = 0
+    // Dati alunno corrente (può essere valorizzato da alunnoIniziale o da Cerca Esistente)
+    @State private var loadedOriginalAlunno: AlunnoDettaglio? = nil
+    @State private var alunnoId: String? = nil
+    @State private var nome = ""
+    @State private var cognome = ""
+    @State private var stato = "Attivo"
+    @State private var email = ""
+    @State private var cellulare = ""
+    @State private var indirizzo = ""
+    @State private var nCivico = ""
+    @State private var citta = ""
+    @State private var cap = ""
+    @State private var prov = ""
+    @State private var codiceFiscale = ""
+    @State private var hasDataNascita = false
+    @State private var dataNascita = Date()
+    @State private var luogoNascita = ""
+    @State private var provNascita = ""
+    @State private var docentiAssociati: [DocenteRef] = []
     
-    init(alunno: AlunnoDettaglio, schoolId: String?, onDismiss: @escaping () -> Void, onSave: @escaping () -> Void) {
-        self.alunno = alunno
-        self.schoolId = schoolId
-        self.onDismiss = onDismiss
-        self.onSave = onSave
-        
-        _nome = State(initialValue: alunno.nome)
-        _cognome = State(initialValue: alunno.cognome)
-        _email = State(initialValue: alunno.email ?? "")
-        _cellulare = State(initialValue: alunno.cellulare ?? "")
-        _indirizzo = State(initialValue: alunno.indirizzo ?? "")
-        _nCivico = State(initialValue: alunno.numero_civico ?? "")
-        _citta = State(initialValue: alunno.paese ?? "")
-        _cap = State(initialValue: alunno.cap ?? "")
-        _prov = State(initialValue: alunno.provincia ?? "")
-        _codiceFiscale = State(initialValue: alunno.codice_fiscale ?? "")
-        _luogoNascita = State(initialValue: alunno.luogo_nascita ?? "")
-        _provNascita = State(initialValue: alunno.provincia_nascita ?? "")
-        _numeroTessera = State(initialValue: alunno.numero_tessera ?? "")
-        _isSocio = State(initialValue: alunno.is_socio ?? false)
-        
-        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-        _dataNascita = State(initialValue: df.date(from: alunno.data_nascita ?? "") ?? Date())
-        
-        // Inizializza i 4 referenti
-        let ruoli = ["Genitore 1", "Genitore 2", "Tutore 1", "Tutore 2"]
-        var initialRefs = ruoli.map { ReferenteUI(ruolo: $0, nome: "", cognome: "", email: "", telefono: "") }
-        
-        if let dbRefs = alunno.alunni_referenti {
-            for dbRef in dbRefs {
-                if let idx = ruoli.firstIndex(of: dbRef.ruolo) {
-                    initialRefs[idx] = ReferenteUI(
-                        ruolo: dbRef.ruolo,
-                        nome: dbRef.nome ?? "",
-                        cognome: dbRef.cognome ?? "",
-                        email: dbRef.email ?? "",
-                        telefono: dbRef.telefono ?? ""
-                    )
-                }
-            }
-        }
-        _referenti = State(initialValue: initialRefs)
-    }
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text(isEditing ? "Modifica Alunno" : "Scheda Alunno")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundColor(Theme.accademiaText)
-                Spacer()
-                if !isEditing {
-                    Button(action: { isEditing = true }) {
-                        Image(systemName: "pencil").foregroundColor(Theme.accademiaText).padding(.trailing, 12)
-                    }
-                }
-                Button(action: onDismiss) { Image(systemName: "xmark").foregroundColor(Theme.accademiaMuted) }
-            }.padding()
-            
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    anagraficaSection
-                    residenzaSection
-                    genitoriSection
-                    datiFiscaliSection
-                }.padding(.horizontal).padding(.bottom, 20)
-            }
-            
-            schedaFooter
-        }
-        .background(Theme.accademiaDark)
-        .preferredColorScheme(.dark)
-    }
-    
-    @ViewBuilder
-    private var schedaFooter: some View {
-        if isEditing {
-            Button(action: executeUpdate) {
-                Text(saving ? "Salvataggio..." : "Salva Modifiche")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(Theme.accademiaText)
-                    .frame(maxWidth: .infinity).padding()
-                    .background(Theme.accademiaRed).cornerRadius(8)
-            }
-            .disabled(saving || nome.isEmpty || cognome.isEmpty)
-            .padding()
-        } else {
-            // Contatta alunno o primo genitore utile
-            let cellToCall = (!referenti[0].telefono.isEmpty) ? referenti[0].telefono : (!cellulare.isEmpty ? cellulare : nil)
-            if let cell = cellToCall {
-                Button(action: { if let url = URL(string: "tel:\(cell)") { UIApplication.shared.open(url) } }) {
-                    HStack {
-                        Image(systemName: "phone.fill").foregroundColor(Color(hex: 0x10B981))
-                        Text("Chiama \(cell)").foregroundColor(Theme.accademiaText)
-                    }.frame(maxWidth: .infinity).padding().background(Theme.accademiaInput).cornerRadius(8)
-                }.padding(.horizontal).padding(.bottom, 8)
-            }
-            
-            Button(action: onDismiss) {
-                Text("Chiudi").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.accademiaText)
-                    .frame(maxWidth: .infinity).padding().background(Theme.accademiaRed).cornerRadius(8)
-            }.padding(.horizontal).padding(.bottom)
-        }
-    }
-    
-    @ViewBuilder
-    private var anagraficaSection: some View {
-        Text("ANAGRAFICA ALUNNO").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed)
-        HStack { EditableTextField(label: "Nome", text: $nome, isEditing: isEditing); EditableTextField(label: "Cognome", text: $cognome, isEditing: isEditing) }
-        EditableTextField(label: "Email", text: $email, isEditing: isEditing, keyboardType: .emailAddress)
-        EditableTextField(label: "Cellulare", text: $cellulare, isEditing: isEditing, keyboardType: .phonePad)
-    }
-    
-    @ViewBuilder
-    private var residenzaSection: some View {
-        Text("RESIDENZA").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed).padding(.top, 8)
-        HStack { EditableTextField(label: "Indirizzo", text: $indirizzo, isEditing: isEditing); EditableTextField(label: "N.Civ", text: $nCivico, isEditing: isEditing).frame(width: 80) }
-        HStack { EditableTextField(label: "Città", text: $citta, isEditing: isEditing); EditableTextField(label: "CAP", text: $cap, isEditing: isEditing).frame(width: 80); EditableTextField(label: "PR", text: $prov, isEditing: isEditing).frame(width: 60) }
-    }
-    
-    @ViewBuilder
-    private var genitoriSection: some View {
-        Text("GENITORI / TUTORI (REFERENTI)").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed).padding(.top, 8)
-        VStack(spacing: 8) {
-            Picker("Referente", selection: $activeRefIndex) {
-                Text("Genitore 1").tag(0)
-                Text("Genitore 2").tag(1)
-                Text("Tutore 1").tag(2)
-                Text("Tutore 2").tag(3)
-            }
-            .pickerStyle(SegmentedPickerStyle())
-            .padding(.bottom, 4)
-            .disabled(!isEditing && referenti.allSatisfy { $0.nome.isEmpty && $0.email.isEmpty })
-            
-            HStack {
-                EditableTextField(label: "Nome", text: $referenti[activeRefIndex].nome, isEditing: isEditing)
-                EditableTextField(label: "Cognome", text: $referenti[activeRefIndex].cognome, isEditing: isEditing)
-            }
-            EditableTextField(label: "Email Genitore", text: $referenti[activeRefIndex].email, isEditing: isEditing, keyboardType: .emailAddress)
-            EditableTextField(label: "Cellulare Genitore", text: $referenti[activeRefIndex].telefono, isEditing: isEditing, keyboardType: .phonePad)
-        }
-        .padding()
-        .background(Theme.accademiaInput)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.gray.opacity(0.2), lineWidth: 1))
-    }
-    
-    @ViewBuilder
-    private var datiFiscaliSection: some View {
-        Text("DATI FISCALI E TESSERAMENTO").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaRed).padding(.top, 8)
-        EditableTextField(label: "Codice Fiscale", text: $codiceFiscale, isEditing: isEditing)
-        dataNascitaField
-        HStack { EditableTextField(label: "Luogo di Nascita", text: $luogoNascita, isEditing: isEditing); EditableTextField(label: "Prov.", text: $provNascita, isEditing: isEditing).frame(width: 60) }
-        EditableTextField(label: "Numero Tessera", text: $numeroTessera, isEditing: isEditing)
-        if isEditing {
-            Toggle("Iscrivi al Libro Soci", isOn: $isSocio).foregroundColor(Theme.accademiaText).padding(.vertical, 8)
-        }
-    }
-    
-    @ViewBuilder
-    private var dataNascitaField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Data Nascita").font(.system(size: 10)).foregroundColor(Theme.accademiaMuted)
-            if isEditing {
-                DatePicker("", selection: $dataNascita, displayedComponents: .date)
-                    .labelsHidden().colorScheme(.dark)
-            } else {
-                Text(formattedDataNascita).font(.system(size: 14)).foregroundColor(Theme.accademiaText).padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Theme.accademiaDark).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray, lineWidth: 1))
-            }
-        }
-    }
-    
-    private var formattedDataNascita: String {
-        let df = DateFormatter()
-        df.dateFormat = "dd/MM/yyyy"
-        return df.string(from: dataNascita)
-    }
-    
-    func executeUpdate() {
-        saving = true
-        Task {
-            do {
-                let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-                let payload = AlunnoUpdate(
-                    nome: nome.trimmingCharacters(in: .whitespaces), cognome: cognome.trimmingCharacters(in: .whitespaces),
-                    email: email.isEmpty ? nil : email, cellulare: cellulare.isEmpty ? nil : cellulare,
-                    indirizzo: indirizzo.isEmpty ? nil : indirizzo, numero_civico: nCivico.isEmpty ? nil : nCivico,
-                    cap: cap.isEmpty ? nil : cap, paese: citta.isEmpty ? nil : citta, provincia: prov.isEmpty ? nil : prov,
-                    codice_fiscale: codiceFiscale.isEmpty ? nil : codiceFiscale, data_nascita: df.string(from: dataNascita),
-                    luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera,
-                    is_socio: isSocio
-                )
-                
-                // 1. Aggiorna dati principali
-                try await supabase.from("alunni").update(payload).eq("id", value: alunno.id).execute()
-                
-                // 2. Sincronizza referenti (elimina i vecchi, inserisci i nuovi compilati)
-                // Usiamo AnyCodable per ignorare l'errore se la tabella fosse già vuota
-                let _: String? = try? await supabase.from("alunni_referenti").delete().eq("alunno_id", value: alunno.id).execute().value
-                
-                var refsToInsert: [ReferenteInsertUpdate] = []
-                for r in referenti {
-                    if !r.nome.isEmpty || !r.cognome.isEmpty || !r.email.isEmpty || !r.telefono.isEmpty {
-                        refsToInsert.append(ReferenteInsertUpdate(
-                            alunno_id: alunno.id, school_id: schoolId, ruolo: r.ruolo,
-                            nome: r.nome.isEmpty ? nil : r.nome,
-                            cognome: r.cognome.isEmpty ? nil : r.cognome,
-                            email: r.email.isEmpty ? nil : r.email,
-                            telefono: r.telefono.isEmpty ? nil : r.telefono,
-                            utente_id: nil
-                        ))
-                    }
-                }
-                
-                if !refsToInsert.isEmpty {
-                    let _: String = try await supabase.from("alunni_referenti").insert(refsToInsert).execute().value
-                }
-                
-                isEditing = false
-                onSave()
-            } catch { print("Update Error: \(error)") }
-            saving = false
-        }
-    }
-}
-
-struct EditableTextField: View {
-    let label: String
-    @Binding var text: String
-    let isEditing: Bool
-    var keyboardType: UIKeyboardType = .default
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 10)).foregroundColor(Theme.accademiaMuted)
-            if isEditing {
-                TextField(label, text: $text)
-                    .keyboardType(keyboardType)
-                    .autocapitalization(.none)
-                    .padding(12).background(Theme.accademiaInput).foregroundColor(Theme.accademiaText).cornerRadius(8)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.accademiaRed, lineWidth: 1))
-            } else {
-                Text(text.isEmpty ? "-" : text).font(.system(size: 14)).foregroundColor(Theme.accademiaText)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Theme.accademiaDark)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray, lineWidth: 1))
-            }
-        }
-    }
-}
-
-// MARK: - Modale Inserimento Nuovo Alunno
-struct ModalNuovoAlunnoDialog: View {
-    let schoolId: String?
-    let docenteId: String?
-    var onDismiss: () -> Void
-    var onSave: (AlunnoDettaglio) -> Void
-    
-    @State private var nome = ""; @State private var cognome = ""; @State private var email = ""; @State private var cellulare = ""
-    @State private var indirizzo = ""; @State private var nCivico = ""; @State private var citta = ""; @State private var cap = ""; @State private var prov = ""
-    @State private var codiceFiscale = ""; @State private var dataNascita = Date(); @State private var luogoNascita = ""; @State private var provNascita = ""; @State private var numeroTessera = ""
-    @State private var isSocio = false
-    
+    // Referenti (4 tab, preservando utente_id!)
     @State private var referenti: [ReferenteUI] = [
-        ReferenteUI(ruolo: "Genitore 1", nome: "", cognome: "", email: "", telefono: ""),
-        ReferenteUI(ruolo: "Genitore 2", nome: "", cognome: "", email: "", telefono: ""),
-        ReferenteUI(ruolo: "Tutore 1", nome: "", cognome: "", email: "", telefono: ""),
-        ReferenteUI(ruolo: "Tutore 2", nome: "", cognome: "", email: "", telefono: "")
+        ReferenteUI(ruolo: "Genitore 1"),
+        ReferenteUI(ruolo: "Genitore 2"),
+        ReferenteUI(ruolo: "Tutore 1"),
+        ReferenteUI(ruolo: "Tutore 2")
     ]
     @State private var activeRefIndex = 0
     
-    @State private var saving = false; @State private var errorMsg: String? = nil
+    // Stati salvataggio / dialoghi
+    @State private var saving = false
+    @State private var errorTitle = "Attenzione"
+    @State private var errorMsg: String? = nil
+    @State private var existingUserToLink: UtenteEsistenteCheck? = nil
+    @State private var showDeleteConfirm = false
+    
+    private let ruoliReferenti = ["Genitore 1", "Genitore 2", "Tutore 1", "Tutore 2"]
+    private let dfQuery: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+    private let dfDisplay: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "it_IT")
+        df.dateFormat = "dd/MM/yyyy"
+        return df
+    }()
+    
+    private var isEditMode: Bool { alunnoId != nil }
+    
+    init(
+        alunnoIniziale: AlunnoDettaglio?,
+        schoolId: String?,
+        docenteId: String,
+        annoCorrente: String,
+        annoDataInizio: String?,
+        onDismiss: @escaping () -> Void,
+        onSaved: @escaping (AlunnoDettaglio, AlunnoDettaglio?) -> Void,
+        onDeleted: @escaping () -> Void
+    ) {
+        self.alunnoIniziale = alunnoIniziale
+        self.schoolId = schoolId
+        self.docenteId = docenteId
+        self.annoCorrente = annoCorrente
+        self.annoDataInizio = annoDataInizio
+        self.onDismiss = onDismiss
+        self.onSaved = onSaved
+        self.onDeleted = onDeleted
+        
+        _activeTab = State(initialValue: alunnoIniziale != nil ? "form" : "search")
+        _isEditing = State(initialValue: alunnoIniziale == nil)
+    }
     
     var body: some View {
         NavigationView {
             ZStack {
                 Theme.accademiaDark.ignoresSafeArea()
-                Form {
-                    Section(header: Text("Anagrafica Alunno").foregroundColor(Theme.accademiaRed)) {
-                        TextField("Nome *", text: $nome).foregroundColor(Theme.accademiaText)
-                        TextField("Cognome *", text: $cognome).foregroundColor(Theme.accademiaText)
-                        TextField("Email", text: $email).keyboardType(.emailAddress).autocapitalization(.none).foregroundColor(Theme.accademiaText)
-                        TextField("Cellulare", text: $cellulare).keyboardType(.phonePad).foregroundColor(Theme.accademiaText)
-                    }.listRowBackground(Theme.accademiaInput)
+                
+                VStack(spacing: 0) {
+                    if alunnoIniziale == nil {
+                        Picker("Modalità", selection: $activeTab) {
+                            Text("Cerca Esistente").tag("search")
+                            Text("Crea Nuovo").tag("form")
+                        }
+                        .pickerStyle(SegmentedPickerStyle())
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Theme.accademiaCard)
+                    }
                     
-                    Section(header: Text("Residenza").foregroundColor(Theme.accademiaRed)) {
-                        TextField("Indirizzo", text: $indirizzo).foregroundColor(Theme.accademiaText)
-                        TextField("N. Civico", text: $nCivico).foregroundColor(Theme.accademiaText)
-                        TextField("Città", text: $citta).foregroundColor(Theme.accademiaText)
-                        TextField("CAP", text: $cap).foregroundColor(Theme.accademiaText)
-                        TextField("Provincia", text: $prov).foregroundColor(Theme.accademiaText)
-                    }.listRowBackground(Theme.accademiaInput)
-                    
-                    Section(header: Text("Genitori / Tutori (Referenti)").foregroundColor(Theme.accademiaRed)) {
-                        Picker("Referente", selection: $activeRefIndex) {
-                            Text("Genitore 1").tag(0)
-                            Text("Genitore 2").tag(1)
-                            Text("Tutore 1").tag(2)
-                            Text("Tutore 2").tag(3)
-                        }.pickerStyle(SegmentedPickerStyle())
-                        
-                        TextField("Nome", text: $referenti[activeRefIndex].nome).foregroundColor(Theme.accademiaText)
-                        TextField("Cognome", text: $referenti[activeRefIndex].cognome).foregroundColor(Theme.accademiaText)
-                        TextField("Email", text: $referenti[activeRefIndex].email).keyboardType(.emailAddress).autocapitalization(.none).foregroundColor(Theme.accademiaText)
-                        TextField("Telefono", text: $referenti[activeRefIndex].telefono).keyboardType(.phonePad).foregroundColor(Theme.accademiaText)
-                    }.listRowBackground(Theme.accademiaInput)
-                    
-                    Section(header: Text("Dati Fiscali").foregroundColor(Theme.accademiaRed)) {
-                        TextField("Codice Fiscale", text: $codiceFiscale).autocapitalization(.allCharacters).foregroundColor(Theme.accademiaText)
-                        DatePicker("Data Nascita", selection: $dataNascita, displayedComponents: .date).foregroundColor(Theme.accademiaText)
-                        TextField("Luogo Nascita", text: $luogoNascita).foregroundColor(Theme.accademiaText)
-                        TextField("Prov. Nascita", text: $provNascita).foregroundColor(Theme.accademiaText)
-                        TextField("Numero Tessera", text: $numeroTessera).foregroundColor(Theme.accademiaText)
-                        Toggle("Iscrivi al Libro Soci", isOn: $isSocio).foregroundColor(Theme.accademiaText)
-                    }.listRowBackground(Theme.accademiaInput)
+                    if activeTab == "search" {
+                        cercaEsistenteContent
+                    } else {
+                        formAlunnoContent
+                    }
                 }
-                .scrollContentBackground(.hidden)
-                .navigationTitle("Nuovo Alunno")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) { Button("Annulla") { onDismiss() }.foregroundColor(Theme.accademiaMuted) }
-                    ToolbarItem(placement: .navigationBarTrailing) { Button(saving ? "Salvataggio..." : "Salva") { executeSave() }.bold().foregroundColor(Theme.accademiaRed).disabled(nome.isEmpty || cognome.isEmpty || saving) }
+            }
+            .navigationTitle(navigationTitleText)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(isEditing ? "Annulla" : "Chiudi") { onDismiss() }
+                        .foregroundColor(Theme.accademiaMuted)
                 }
-                .alert(isPresented: .constant(errorMsg != nil)) { Alert(title: Text("Errore"), message: Text(errorMsg ?? ""), dismissButton: .default(Text("OK")) { errorMsg = nil }) }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if activeTab == "form" {
+                        if isEditing {
+                            Button(saving ? "Salvataggio..." : "Salva") {
+                                Task { await handlePreSubmit() }
+                            }
+                            .bold()
+                            .foregroundColor(Theme.accademiaRed)
+                            .disabled(saving || nome.trimmingCharacters(in: .whitespaces).isEmpty || cognome.trimmingCharacters(in: .whitespaces).isEmpty)
+                        } else {
+                            HStack(spacing: 14) {
+                                Button(action: handleDeleteAttempt) {
+                                    Image(systemName: "trash")
+                                        .foregroundColor(Color(hex: 0xF87171))
+                                }
+                                Button(action: { isEditing = true }) {
+                                    Image(systemName: "pencil")
+                                        .foregroundColor(Theme.accademiaText)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .alert(errorTitle, isPresented: Binding(
+                get: { errorMsg != nil },
+                set: { if !$0 { errorMsg = nil } }
+            )) {
+                Button("OK") { errorMsg = nil }
+            } message: {
+                Text(errorMsg ?? "")
+            }
+            .alert("Trovato Account Esistente", isPresented: Binding(
+                get: { existingUserToLink != nil },
+                set: { if !$0 { existingUserToLink = nil } }
+            )) {
+                Button("Annulla e Cambia Email", role: .cancel) {
+                    existingUserToLink = nil
+                }
+                Button("Associa e Salva") {
+                    let uid = existingUserToLink?.id
+                    existingUserToLink = nil
+                    Task { await eseguiSalvataggio(targetUserIdToLink: uid) }
+                }
+            } message: {
+                if let u = existingUserToLink {
+                    Text("L'indirizzo email \(email) appartiene già all'utente \(u.nome_esteso ?? "esistente") (Ruolo: \(u.ruolo ?? "N/D")).\n\nVuoi collegare questa scheda Allievo al suo account di accesso esistente?")
+                }
+            }
+            .alert("Elimina Alunno", isPresented: $showDeleteConfirm) {
+                Button("Annulla", role: .cancel) {}
+                Button("Elimina", role: .destructive) {
+                    Task { await eseguiEliminazione() }
+                }
+            } message: {
+                Text("Sei sicuro di voler eliminare l'alunno \(nome) \(cognome)?")
             }
         }
         .preferredColorScheme(.dark)
         .tint(Theme.accademiaRed)
+        .onAppear {
+            if let initial = alunnoIniziale, loadedOriginalAlunno == nil {
+                populateForm(from: initial)
+            }
+        }
+        .task(id: searchQuery) {
+            await performSearchDebounced()
+        }
     }
     
-    func executeSave() {
-        saving = true
-        Task {
-            do {
-                let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-                let payload = NuovoAlunnoInsert(
-                    nome: nome.trimmingCharacters(in: .whitespaces), cognome: cognome.trimmingCharacters(in: .whitespaces),
-                    email: email.isEmpty ? nil : email, cellulare: cellulare.isEmpty ? nil : cellulare, stato: "Attivo", school_id: schoolId,
-                    indirizzo: indirizzo.isEmpty ? nil : indirizzo, numero_civico: nCivico.isEmpty ? nil : nCivico, cap: cap.isEmpty ? nil : cap,
-                    paese: citta.isEmpty ? nil : citta, provincia: prov.isEmpty ? nil : prov,
-                    codice_fiscale: codiceFiscale.isEmpty ? nil : codiceFiscale, data_nascita: df.string(from: dataNascita), luogo_nascita: luogoNascita.isEmpty ? nil : luogoNascita, provincia_nascita: provNascita.isEmpty ? nil : provNascita, numero_tessera: numeroTessera.isEmpty ? nil : numeroTessera, is_socio: isSocio
-                )
-                
-                // 1. Inserisci alunno
-                let result: [AlunnoDettaglio] = try await supabase.from("alunni").insert(payload).select().execute().value
-                if let nuovo = result.first {
-                    
-                    // 2. Inserisci associazione col docente
-                    if let dId = docenteId { try await supabase.from("associazioni").insert(AssociazioneInsert(alunno_id: nuovo.id, docente_id: dId)).execute() }
-                    
-                    // 3. Inserisci referenti compilati
-                    var refsToInsert: [ReferenteInsertUpdate] = []
-                    for r in referenti {
-                        if !r.nome.isEmpty || !r.cognome.isEmpty || !r.email.isEmpty || !r.telefono.isEmpty {
-                            refsToInsert.append(ReferenteInsertUpdate(
-                                alunno_id: nuovo.id, school_id: schoolId, ruolo: r.ruolo,
-                                nome: r.nome.isEmpty ? nil : r.nome,
-                                cognome: r.cognome.isEmpty ? nil : r.cognome,
-                                email: r.email.isEmpty ? nil : r.email,
-                                telefono: r.telefono.isEmpty ? nil : r.telefono,
-                                utente_id: nil
-                            ))
+    private var navigationTitleText: String {
+        if activeTab == "search" { return "Gestione Alunno" }
+        if !isEditMode { return "Nuovo Alunno" }
+        return isEditing ? "Modifica Alunno" : "Dettaglio Alunno"
+    }
+    
+    // MARK: - Tab Cerca Esistente
+    private var cercaEsistenteContent: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundColor(Theme.accademiaMuted)
+                TextField("Inizia a digitare Nome o Cognome...", text: $searchQuery)
+                    .foregroundColor(Theme.accademiaText)
+                    .autocapitalization(.none)
+                if searching {
+                    ProgressView().scaleEffect(0.8)
+                }
+            }
+            .padding(12)
+            .background(Theme.accademiaInput)
+            .cornerRadius(12)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            
+            if let sErr = searchError {
+                Text(sErr)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(hex: 0xF87171))
+                    .padding(.horizontal, 16)
+            }
+            
+            if searchQuery.trimmingCharacters(in: .whitespaces).count < 2 {
+                Spacer()
+                Text("Digita almeno 2 caratteri per cercare un alunno già registrato nella scuola ed evitare duplicati.")
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.accademiaMuted)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Spacer()
+            } else if !searching && searchResults.isEmpty {
+                Spacer()
+                VStack(spacing: 12) {
+                    Text("Nessun alunno trovato.")
+                        .foregroundColor(Theme.accademiaMuted)
+                    Button(action: { activeTab = "form" }) {
+                        Text("Crea Nuovo Alunno")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Theme.accademiaRed)
+                            .cornerRadius(8)
+                    }
+                }
+                Spacer()
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(searchResults) { res in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(res.cognome) \(res.nome)")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(Theme.accademiaText)
+                                    if (res.codice_fiscale ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Text("DA PERFEZIONARE")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundColor(Color(hex: 0xF59E0B))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color(hex: 0x78350F).opacity(0.35))
+                                            .cornerRadius(4)
+                                    }
+                                }
+                                Spacer()
+                                Button(action: {
+                                    populateForm(from: res)
+                                    isEditing = true
+                                    activeTab = "form"
+                                }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "pencil")
+                                        Text("Gestisci")
+                                    }
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(Color(hex: 0x93C5FD))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color(hex: 0x1E3A8A).opacity(0.35))
+                                    .cornerRadius(8)
+                                }
+                            }
+                            .padding(14)
+                            .background(Theme.accademiaInput)
+                            .cornerRadius(12)
                         }
                     }
-                    if !refsToInsert.isEmpty {
-                        let _: String = try await supabase.from("alunni_referenti").insert(refsToInsert).execute().value
-                    }
-                    
-                    onSave(nuovo)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
                 }
-            } catch { errorMsg = error.localizedDescription }
-            saving = false
+            }
         }
+    }
+    
+    // MARK: - Form Anagrafica + Referenti + Docenti Associati
+    private var formAlunnoContent: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section(header: Text("Dati Personali & Nascita").foregroundColor(Theme.accademiaRed)) {
+                    if isEditing {
+                        TextField("Nome *", text: $nome)
+                        TextField("Cognome *", text: $cognome)
+                        
+                        if stato == "Sospeso" {
+                            HStack {
+                                Text("Stato")
+                                Spacer()
+                                Text("Sospeso (impostato da Segreteria)")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(Color(hex: 0xF59E0B))
+                            }
+                            Picker("Cambia stato", selection: $stato) {
+                                Text("Sospeso").tag("Sospeso")
+                                Text("Attivo").tag("Attivo")
+                                Text("Inattivo").tag("Inattivo")
+                            }
+                        } else {
+                            Picker("Stato", selection: $stato) {
+                                Text("Attivo").tag("Attivo")
+                                Text("Inattivo").tag("Inattivo")
+                            }
+                        }
+                        
+                        TextField("Codice Fiscale", text: $codiceFiscale)
+                            .autocapitalization(.allCharacters)
+                            .onChange(of: codiceFiscale) { _, val in
+                                let up = val.uppercased()
+                                if up != codiceFiscale { codiceFiscale = up }
+                            }
+                        
+                        Toggle("Data di Nascita", isOn: $hasDataNascita)
+                        if hasDataNascita {
+                            DatePicker("Seleziona data", selection: $dataNascita, displayedComponents: .date)
+                        }
+                        TextField("Luogo di Nascita", text: $luogoNascita)
+                        TextField("Prov. Nascita (es. PC)", text: $provNascita)
+                            .autocapitalization(.allCharacters)
+                            .onChange(of: provNascita) { _, val in
+                                let cleaned = String(val.uppercased().prefix(2))
+                                if cleaned != provNascita { provNascita = cleaned }
+                            }
+                    } else {
+                        readOnlyRow(label: "Nome", value: nome)
+                        readOnlyRow(label: "Cognome", value: cognome)
+                        readOnlyRow(label: "Stato", value: stato)
+                        readOnlyRow(label: "Codice Fiscale", value: codiceFiscale)
+                        readOnlyRow(label: "Data di Nascita", value: hasDataNascita ? dfDisplay.string(from: dataNascita) : "")
+                        readOnlyRow(label: "Luogo di Nascita", value: luogoNascita)
+                        readOnlyRow(label: "Prov. Nascita", value: provNascita)
+                    }
+                }
+                .listRowBackground(Theme.accademiaInput)
+                .foregroundColor(Theme.accademiaText)
+                
+                Section(header: Text("Contatti & Residenza").foregroundColor(Theme.accademiaRed)) {
+                    if isEditing {
+                        TextField("Email Alunno (Login)", text: $email)
+                            .keyboardType(.emailAddress)
+                            .autocapitalization(.none)
+                        TextField("Cellulare / Tel.", text: $cellulare)
+                            .keyboardType(.phonePad)
+                        TextField("Indirizzo (Via / Piazza)", text: $indirizzo)
+                        TextField("N. Civico", text: $nCivico)
+                        TextField("Comune / Paese", text: $citta)
+                        TextField("CAP", text: $cap)
+                            .keyboardType(.numberPad)
+                            .onChange(of: cap) { _, val in
+                                let trimmed = String(val.prefix(5))
+                                if trimmed != cap { cap = trimmed }
+                            }
+                        TextField("Prov. (es. PC)", text: $prov)
+                            .autocapitalization(.allCharacters)
+                            .onChange(of: prov) { _, val in
+                                let cleaned = String(val.uppercased().prefix(2))
+                                if cleaned != prov { prov = cleaned }
+                            }
+                    } else {
+                        readOnlyRow(label: "Email Alunno", value: email)
+                        readOnlyRow(label: "Cellulare / Tel.", value: cellulare)
+                        readOnlyRow(label: "Indirizzo", value: indirizzo)
+                        readOnlyRow(label: "N. Civico", value: nCivico)
+                        readOnlyRow(label: "Comune / Paese", value: citta)
+                        readOnlyRow(label: "CAP", value: cap)
+                        readOnlyRow(label: "Provincia", value: prov)
+                    }
+                }
+                .listRowBackground(Theme.accademiaInput)
+                .foregroundColor(Theme.accademiaText)
+                
+                Section(header: HStack {
+                    Text("Genitori / Tutori (Referenti)").foregroundColor(Theme.accademiaRed)
+                    Spacer()
+                    Text("\(filledReferentiCount) su 4")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.accademiaMuted)
+                }) {
+                    Picker("Referente", selection: $activeRefIndex) {
+                        ForEach(0..<4, id: \.self) { idx in
+                            let r = referenti[idx]
+                            let filled = !r.nome.isEmpty || !r.cognome.isEmpty || !r.email.isEmpty || !r.telefono.isEmpty
+                            Text(filled ? "\(ruoliReferenti[idx]) •" : ruoliReferenti[idx]).tag(idx)
+                        }
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+                    
+                    if isEditing {
+                        TextField("Nome (\(ruoliReferenti[activeRefIndex]))", text: $referenti[activeRefIndex].nome)
+                        TextField("Cognome (\(ruoliReferenti[activeRefIndex]))", text: $referenti[activeRefIndex].cognome)
+                        TextField("Email (Accesso Portale)", text: $referenti[activeRefIndex].email)
+                            .keyboardType(.emailAddress)
+                            .autocapitalization(.none)
+                        TextField("Telefono", text: $referenti[activeRefIndex].telefono)
+                            .keyboardType(.phonePad)
+                    } else {
+                        readOnlyRow(label: "Nome", value: referenti[activeRefIndex].nome)
+                        readOnlyRow(label: "Cognome", value: referenti[activeRefIndex].cognome)
+                        readOnlyRow(label: "Email", value: referenti[activeRefIndex].email)
+                        readOnlyRow(label: "Telefono", value: referenti[activeRefIndex].telefono)
+                    }
+                }
+                .listRowBackground(Theme.accademiaInput)
+                .foregroundColor(Theme.accademiaText)
+                
+                // Nota per il Docente (identica a ModalAlunno.jsx: la Segreteria gestisce tessera/Libro Soci/documenti)
+                Section {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundColor(Color(hex: 0x60A5FA))
+                        Text("Nota per il Docente: Puoi inserire anche solo Nome e Cognome dell'allievo per associarlo e iniziare a pianificare le lezioni. Il completamento dei dati fiscali, i documenti e l'iscrizione al Libro Soci verranno curati dalla Segreteria.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(hex: 0x93C5FD))
+                    }
+                    .listRowBackground(Color(hex: 0x1E3A8A).opacity(0.22))
+                }
+                
+                // Docenti Associati (Sola lettura per il Docente, come in ModalAlunno.jsx)
+                if isEditMode && !docentiAssociati.isEmpty {
+                    Section(header: Text("Docenti Associati (Sola Lettura)").foregroundColor(Theme.accademiaRed)) {
+                        ForEach(docentiAssociati) { doc in
+                            HStack {
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(Theme.accademiaMuted)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(doc.cognome) \(doc.nome)")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(Theme.accademiaText)
+                                    if let strum = doc.strumento, !strum.isEmpty {
+                                        Text(strum)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(Theme.accademiaMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.accademiaInput)
+                }
+                
+                // Chiamata rapida in sola lettura
+                if !isEditing {
+                    let cellToCall = referenti.first(where: { !$0.telefono.trimmingCharacters(in: .whitespaces).isEmpty })?.telefono
+                        ?? (!cellulare.trimmingCharacters(in: .whitespaces).isEmpty ? cellulare : nil)
+                    if let phone = cellToCall {
+                        Section {
+                            Button(action: {
+                                let clean = phone.filter { $0.isNumber || $0 == "+" }
+                                if let url = URL(string: "tel:\(clean)") {
+                                    UIApplication.shared.open(url)
+                                }
+                            }) {
+                                HStack {
+                                    Spacer()
+                                    Image(systemName: "phone.fill").foregroundColor(Color(hex: 0x10B981))
+                                    Text("Chiama \(phone)").foregroundColor(Theme.accademiaText).bold()
+                                    Spacer()
+                                }
+                            }
+                        }
+                        .listRowBackground(Theme.accademiaInput)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+        }
+    }
+    
+    private var filledReferentiCount: Int {
+        referenti.filter {
+            !$0.nome.trimmingCharacters(in: .whitespaces).isEmpty ||
+            !$0.cognome.trimmingCharacters(in: .whitespaces).isEmpty ||
+            !$0.email.trimmingCharacters(in: .whitespaces).isEmpty ||
+            !$0.telefono.trimmingCharacters(in: .whitespaces).isEmpty
+        }.count
+    }
+    
+    private func readOnlyRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundColor(Theme.accademiaMuted)
+            Spacer()
+            Text(value.isEmpty ? "-" : value)
+                .font(.system(size: 14))
+                .foregroundColor(Theme.accademiaText)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+    
+    // MARK: - Popolamento Form
+    func populateForm(from a: AlunnoDettaglio) {
+        loadedOriginalAlunno = a
+        alunnoId = a.id
+        nome = a.nome
+        cognome = a.cognome
+        stato = a.stato ?? "Attivo"
+        email = a.email ?? ""
+        cellulare = a.cellulare ?? ""
+        indirizzo = a.indirizzo ?? ""
+        nCivico = a.numero_civico ?? ""
+        citta = a.paese ?? ""
+        cap = a.cap ?? ""
+        prov = a.provincia ?? ""
+        codiceFiscale = a.codice_fiscale ?? ""
+        luogoNascita = a.luogo_nascita ?? ""
+        provNascita = a.provincia_nascita ?? ""
+        
+        if let dn = a.data_nascita, !dn.isEmpty, let parsed = dfQuery.date(from: String(dn.prefix(10))) {
+            hasDataNascita = true
+            dataNascita = parsed
+        } else {
+            hasDataNascita = false
+            dataNascita = Date()
+        }
+        
+        var refs = ruoliReferenti.map { ReferenteUI(ruolo: $0) }
+        if let dbRefs = a.alunni_referenti {
+            for r in dbRefs {
+                if let idx = ruoliReferenti.firstIndex(of: r.ruolo) {
+                    refs[idx] = ReferenteUI(
+                        ruolo: r.ruolo,
+                        nome: r.nome ?? "",
+                        cognome: r.cognome ?? "",
+                        email: r.email ?? "",
+                        telefono: r.telefono ?? "",
+                        utente_id: r.utente_id
+                    )
+                }
+            }
+        }
+        referenti = refs
+        docentiAssociati = (a.associazioni ?? []).compactMap { $0.docenti }
+    }
+    
+    // MARK: - Ricerca Alunni Esistenti
+    func performSearchDebounced() async {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else {
+            searchResults = []
+            searchError = nil
+            searching = false
+            return
+        }
+        
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        if Task.isCancelled { return }
+        
+        searching = true
+        searchError = nil
+        do {
+            let terms = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            var query = supabase.from("alunni")
+                .select("*, alunni_referenti(*), associazioni(docente_id, docenti(id, nome, cognome, strumento, stato))")
+            
+            if let sid = schoolId {
+                query = query.eq("school_id", value: sid)
+            }
+            
+            if terms.count == 1 {
+                let t = terms[0]
+                query = query.or("nome.ilike.%\(t)%,cognome.ilike.%\(t)%")
+            } else if terms.count >= 2 {
+                let t1 = terms[0]
+                let t2 = terms[1]
+                query = query.or("and(nome.ilike.%\(t1)%,cognome.ilike.%\(t2)%),and(nome.ilike.%\(t2)%,cognome.ilike.%\(t1)%)")
+            }
+            
+            let res: [AlunnoDettaglio] = try await query.limit(10).execute().value
+            searchResults = res
+        } catch {
+            if !Task.isCancelled {
+                searchError = error.localizedDescription
+            }
+        }
+        searching = false
+    }
+    
+    // MARK: - Salvataggio (allineato a ModalAlunno.jsx lato Docente)
+    func handlePreSubmit() async {
+        let cleanNome = nome.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCognome = cognome.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNome.isEmpty && !cleanCognome.isEmpty else {
+            errorTitle = "Dati Mancanti"
+            errorMsg = "Nome e Cognome sono campi obbligatori."
+            return
+        }
+        
+        // Controllo email esistente in utenti (identico a ModalAlunno.jsx)
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanEmail.isEmpty {
+            saving = true
+            do {
+                let existing: [UtenteEsistenteCheck] = try await supabase.from("utenti")
+                    .select("id, nome_esteso, ruolo, link_alunno_id")
+                    .ilike("email", pattern: cleanEmail)
+                    .execute()
+                    .value
+                saving = false
+                if let u = existing.first, u.link_alunno_id != alunnoId {
+                    existingUserToLink = u
+                    return
+                }
+            } catch {
+                saving = false
+            }
+        }
+        
+        await eseguiSalvataggio(targetUserIdToLink: nil)
+    }
+    
+    func eseguiSalvataggio(targetUserIdToLink: String?) async {
+        saving = true
+        defer { saving = false }
+        
+        let cleanNome = nome.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCognome = cognome.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = nonEmpty(email)
+        let cleanCell = nonEmpty(cellulare)
+        let cleanInd = nonEmpty(indirizzo)
+        let cleanCiv = nonEmpty(nCivico)
+        let cleanCap = nonEmpty(cap)
+        let cleanPaese = nonEmpty(citta)
+        let cleanProv = nonEmpty(prov)?.uppercased()
+        let cleanCF = nonEmpty(codiceFiscale)?.uppercased()
+        let cleanDataNascita = hasDataNascita ? dfQuery.string(from: dataNascita) : nil
+        let cleanLuogoNascita = nonEmpty(luogoNascita)
+        let cleanProvNascita = nonEmpty(provNascita)?.uppercased()
+        let effectiveSchoolId = loadedOriginalAlunno?.school_id ?? schoolId
+        
+        do {
+            let savedAlunno: AlunnoDettaglio
+            
+            if let existingId = alunnoId {
+                let payload = AlunnoUpdate(
+                    nome: cleanNome,
+                    cognome: cleanCognome,
+                    email: cleanEmail,
+                    cellulare: cleanCell,
+                    stato: stato,
+                    indirizzo: cleanInd,
+                    numero_civico: cleanCiv,
+                    cap: cleanCap,
+                    paese: cleanPaese,
+                    provincia: cleanProv,
+                    codice_fiscale: cleanCF,
+                    data_nascita: cleanDataNascita,
+                    luogo_nascita: cleanLuogoNascita,
+                    provincia_nascita: cleanProvNascita,
+                    numero_tessera: nil,
+                    is_socio: nil
+                )
+                let res: [AlunnoDettaglio] = try await supabase.from("alunni")
+                    .update(payload)
+                    .eq("id", value: existingId)
+                    .select()
+                    .execute()
+                    .value
+                savedAlunno = res.first ?? AlunnoDettaglio(
+                    id: existingId, nome: cleanNome, cognome: cleanCognome, email: cleanEmail, cellulare: cleanCell,
+                    stato: stato, school_id: effectiveSchoolId,
+                    anno_scheda_firmata: loadedOriginalAlunno?.anno_scheda_firmata,
+                    anno_liberatoria_firmata: loadedOriginalAlunno?.anno_liberatoria_firmata,
+                    data_nascita: cleanDataNascita, indirizzo: cleanInd, numero_civico: cleanCiv,
+                    cap: cleanCap, paese: cleanPaese, provincia: cleanProv, codice_fiscale: cleanCF,
+                    luogo_nascita: cleanLuogoNascita, provincia_nascita: cleanProvNascita,
+                    numero_tessera: loadedOriginalAlunno?.numero_tessera,
+                    is_socio: loadedOriginalAlunno?.is_socio,
+                    alunni_referenti: nil, associazioni: nil
+                )
+            } else {
+                let payload = NuovoAlunnoInsert(
+                    nome: cleanNome,
+                    cognome: cleanCognome,
+                    email: cleanEmail,
+                    cellulare: cleanCell,
+                    stato: stato,
+                    school_id: effectiveSchoolId,
+                    indirizzo: cleanInd,
+                    numero_civico: cleanCiv,
+                    cap: cleanCap,
+                    paese: cleanPaese,
+                    provincia: cleanProv,
+                    codice_fiscale: cleanCF,
+                    data_nascita: cleanDataNascita,
+                    luogo_nascita: cleanLuogoNascita,
+                    provincia_nascita: cleanProvNascita,
+                    numero_tessera: nil,
+                    is_socio: false
+                )
+                let res: [AlunnoDettaglio] = try await supabase.from("alunni")
+                    .insert(payload)
+                    .select()
+                    .execute()
+                    .value
+                guard let created = res.first else {
+                    throw NSError(domain: "PentamiX", code: -1, userInfo: [NSLocalizedDescriptionKey: "Impossibile creare l'alunno."])
+                }
+                savedAlunno = created
+            }
+            
+            // 1. Sync alunni_referenti con UPSERT preservando utente_id
+            try await syncReferenti(alunnoId: savedAlunno.id, schoolId: effectiveSchoolId)
+            
+            // 2. Collegamento eventuale utente esistente
+                        if let uid = targetUserIdToLink {
+                            do {
+                                _ = try await supabase.from("utenti")
+                                    .update(UtenteLinkAlunnoUpdate(link_alunno_id: savedAlunno.id))
+                                    .eq("id", value: uid)
+                                    .execute()
+                            } catch {
+                                print("Errore collegamento utente esistente: \(error)")
+                            }
+                        }
+                        
+                        // 3. Sincronizzazione credenziali Auth (RPC sync_alunno_auth)
+                        let rpcParams = SyncAlunnoAuthParams(
+                            p_alunno_id: savedAlunno.id,
+                            p_nuova_email: cleanEmail,
+                            p_nuova_password: loadedOriginalAlunno?.numero_tessera,
+                            p_nuovo_stato: stato,
+                            p_nome_esteso: "\(cleanCognome) \(cleanNome)"
+                        )
+                        do {
+                            _ = try await supabase.rpc("sync_alunno_auth", params: rpcParams).execute()
+                        } catch {
+                            print("Errore durante la sincronizzazione delle credenziali di accesso: \(error)")
+                        }
+            
+            // 4. Associazione col docente corrente (con school_id, senza toccare gli altri docenti)
+            let existingAssoc: [AssociazioneDocenteReadOnly] = (try? await supabase.from("associazioni")
+                .select("docente_id")
+                .eq("alunno_id", value: savedAlunno.id)
+                .eq("docente_id", value: docenteId)
+                .execute()
+                .value) ?? []
+            if existingAssoc.isEmpty {
+                try await supabase.from("associazioni")
+                    .insert(AssociazioneInsert(alunno_id: savedAlunno.id, docente_id: docenteId, school_id: effectiveSchoolId))
+                    .execute()
+            }
+            
+            onSaved(savedAlunno, loadedOriginalAlunno)
+        } catch {
+            let msg = error.localizedDescription
+            errorTitle = "Errore Salvataggio"
+            if msg.contains("alunni_email_key") {
+                errorMsg = "Errore: L'indirizzo email inserito è già utilizzato da un altro alunno."
+            } else if msg.contains("alunni_nominativo_school_unique") || msg.contains("alunni_nome_cognome_school_id_key") {
+                errorMsg = "Errore: Esiste già un alunno con questo Nome e Cognome nella stessa scuola. Usa il tab 'Cerca Esistente' per associarlo."
+            } else if msg.contains("23505") || msg.lowercased().contains("duplicate key") {
+                errorMsg = "Errore di duplicazione: alcuni dati inseriti sono già presenti a sistema."
+            } else {
+                errorMsg = msg
+            }
+        }
+    }
+    
+    func syncReferenti(alunnoId targetAlunnoId: String, schoolId targetSchoolId: String?) async throws {
+        var toUpsert: [ReferenteInsertUpdate] = []
+        var rolesToDelete: [String] = []
+        
+        for r in referenti {
+            let n = nonEmpty(r.nome)
+            let c = nonEmpty(r.cognome)
+            let e = nonEmpty(r.email)
+            let t = nonEmpty(r.telefono)
+            
+            if n != nil || c != nil || e != nil || t != nil {
+                toUpsert.append(ReferenteInsertUpdate(
+                    alunno_id: targetAlunnoId,
+                    school_id: targetSchoolId,
+                    ruolo: r.ruolo,
+                    nome: n,
+                    cognome: c,
+                    email: e,
+                    telefono: t,
+                    utente_id: r.utente_id
+                ))
+            } else {
+                rolesToDelete.append(r.ruolo)
+            }
+        }
+        
+        if !rolesToDelete.isEmpty {
+            try await supabase.from("alunni_referenti")
+                .delete()
+                .eq("alunno_id", value: targetAlunnoId)
+                .in("ruolo", values: rolesToDelete)
+                .execute()
+        }
+        
+        if !toUpsert.isEmpty {
+            try await supabase.from("alunni_referenti")
+                .upsert(toUpsert, onConflict: "alunno_id,ruolo")
+                .execute()
+        }
+    }
+    
+    // MARK: - Eliminazione Alunno Bozza (Allineata a AlunniList.jsx lato Docente)
+    func handleDeleteAttempt() {
+        guard let orig = loadedOriginalAlunno else { return }
+        let hasCF = !(orig.codice_fiscale ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if orig.is_socio == true || hasCF {
+            errorTitle = "Operazione non consentita"
+            errorMsg = "Questo alunno è già stato completato e registrato dalla Segreteria. Contatta il Gestore o l'Admin per modificarne lo stato o rimuoverlo."
+            return
+        }
+        showDeleteConfirm = true
+    }
+    
+    func eseguiEliminazione() async {
+        guard let targetId = alunnoId else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            try await supabase.from("alunni").delete().eq("id", value: targetId).execute()
+            onDeleted()
+        } catch {
+            let msg = error.localizedDescription
+            if msg.contains("23503") || msg.lowercased().contains("foreign key constraint") {
+                errorTitle = "Eliminazione Bloccata"
+                errorMsg = "Impossibile eliminare l'alunno perché ha già lezioni a registro o pagamenti associati.\n\nPer non perdere lo storico, modifica la scheda e imposta lo Stato su 'Inattivo'."
+            } else {
+                errorTitle = "Errore"
+                errorMsg = msg
+            }
+        }
+    }
+    
+    private func nonEmpty(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
     }
 }

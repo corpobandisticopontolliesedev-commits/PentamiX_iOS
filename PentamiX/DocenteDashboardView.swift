@@ -33,7 +33,7 @@ struct DocenteDashboardView: View {
     @State private var tipiLezioniList: [TipiLezioni] = []
     @State private var loading = true
     
-    // Stati per il Multi-Profilo
+    // Stati per il Multi-Profilo (solo aree mobile: Docente, Alunno, Genitore)
     @State private var activeUserProfiles: [DDRuoloDisponibile] = []
     
     var body: some View {
@@ -136,9 +136,23 @@ struct DocenteDashboardView: View {
                 docenteId: docId,
                 schoolId: schoolId,
                 onAlunnoAggiunto: { nuovoAlunno in
-                    let ref = AlunnoRef(id: nuovoAlunno.id, nome: nuovoAlunno.nome, cognome: nuovoAlunno.cognome)
-                    self.alunniList.append(ref)
-                    self.alunniList.sort { $0.cognome < $1.cognome }
+                    let ref = AlunnoRef(
+                        id: nuovoAlunno.id,
+                        nome: nuovoAlunno.nome,
+                        cognome: nuovoAlunno.cognome,
+                        stato: nuovoAlunno.stato ?? "Attivo"
+                    )
+                    if let idx = self.alunniList.firstIndex(where: { $0.id == ref.id }) {
+                        self.alunniList[idx] = ref
+                    } else {
+                        self.alunniList.append(ref)
+                    }
+                    self.alunniList.sort {
+                        let cmp = $0.cognome.localizedCaseInsensitiveCompare($1.cognome)
+                        return cmp == .orderedSame
+                            ? $0.nome.localizedCaseInsensitiveCompare($1.nome) == .orderedAscending
+                            : cmp == .orderedAscending
+                    }
                 }
             )
         }
@@ -169,11 +183,8 @@ struct DocenteDashboardView: View {
                 return
             }
             
-            // Popolamento dinamico dei ruoli per il Menu
+            // Popolamento dinamico dei soli ruoli mobile (Docente, Alunno, Genitore)
             var ruoliList: [DDRuoloDisponibile] = []
-            if let ruolo = profilo.ruolo, ["Admin", "Gestore", "Segreteria"].contains(ruolo) {
-                ruoliList.append(DDRuoloDisponibile(id: "admin_base", label: "Area \(ruolo)", type: ruolo))
-            }
             if let linkDoc = profilo.link_docente_id {
                 ruoliList.append(DDRuoloDisponibile(id: "docente_\(linkDoc)", label: "Area Insegnante", type: "Docente"))
             }
@@ -204,33 +215,21 @@ struct DocenteDashboardView: View {
             self.schoolId = currentSchoolId
             
             let assoc: [AssociazioneDocente] = try await supabase.from("associazioni")
-                .select("alunni(id, nome, cognome)")
+                .select("alunni(id, nome, cognome, stato)")
                 .eq("docente_id", value: currentDocenteId)
                 .execute()
                 .value
             
             self.alunniList = assoc.compactMap { $0.alunni }
-                .map { AlunnoRef(id: $0.id, nome: $0.nome, cognome: $0.cognome) }
-                .sorted { $0.cognome < $1.cognome }
+                .map { AlunnoRef(id: $0.id, nome: $0.nome, cognome: $0.cognome, stato: $0.stato ?? "Attivo") }
+                .sorted {
+                    let cmp = $0.cognome.localizedCaseInsensitiveCompare($1.cognome)
+                    return cmp == .orderedSame
+                        ? $0.nome.localizedCaseInsensitiveCompare($1.nome) == .orderedAscending
+                        : cmp == .orderedAscending
+                }
             
-            let aaList: [AnnoAccademico] = try await supabase.from("anni_accademici")
-                .select()
-                .eq("school_id", value: currentSchoolId)
-                .eq("is_current", value: true)
-                .execute()
-                .value
-            
-            let annoCorrente = aaList.first?.anno ?? "2026/2027"
-            
-            let tariffe: [TariffaRef] = try await supabase.from("tariffe")
-                .select("tipo_lezione")
-                .eq("school_id", value: currentSchoolId)
-                .eq("anno_accademico", value: annoCorrente)
-                .execute()
-                .value
-            
-            let tipiConTariffa = Set(tariffe.map { $0.tipo_lezione })
-            
+            // Allineato a ModalEvento.jsx: tipi_lezioni attivi della scuola filtrati per competenze del docente
             let competenze: [CompetenzaRef] = try await supabase.from("docenti_tipi_lezioni")
                 .select("tipo_lezione_id")
                 .eq("docente_id", value: currentDocenteId)
@@ -240,22 +239,18 @@ struct DocenteDashboardView: View {
             let competenzeIds = competenze.map { $0.tipo_lezione_id }
             
             if !competenzeIds.isEmpty {
-                let allTipi: [TipiLezioni] = try await supabase.from("tipi_lezioni")
+                let lezioniData: [TipiLezioni] = try await supabase.from("tipi_lezioni")
                     .select()
                     .eq("school_id", value: currentSchoolId)
                     .eq("attivo", value: true)
+                    .in("id", values: competenzeIds)
+                    .order("tipo", ascending: true)
                     .execute()
                     .value
                 
-                var uniqueTipi: [String: TipiLezioni] = [:]
-                for tipo in allTipi {
-                    if competenzeIds.contains(tipo.id) && tipiConTariffa.contains(tipo.tipo) {
-                        if uniqueTipi[tipo.tipo] == nil {
-                            uniqueTipi[tipo.tipo] = tipo
-                        }
-                    }
-                }
-                self.tipiLezioniList = uniqueTipi.values.sorted { $0.tipo < $1.tipo }
+                self.tipiLezioniList = lezioniData
+            } else {
+                self.tipiLezioniList = []
             }
             
         } catch {
@@ -370,6 +365,7 @@ struct CompensiDocenteView: View {
     }
     
     func fetchAnniAccademici() async {
+        let fallbackAnno = getCurrentAcademicYear()
         do {
             var query = supabase.from("anni_accademici").select()
             if let sid = schoolId { query = query.eq("school_id", value: sid) }
@@ -383,11 +379,14 @@ struct CompensiDocenteView: View {
             if let current = distinctAa.first(where: { $0.is_current }) {
                 self.filtroAnno = current.anno
             } else {
-                self.filtroAnno = distinctAa.first?.anno ?? "2026/2027"
+                self.filtroAnno = distinctAa.first?.anno ?? fallbackAnno
             }
         } catch {
-            self.filtroAnno = "2026/2027"
-            self.anniAccademici = [AnnoAccademico(anno: "2026/2027", data_inizio: "2026-09-01", data_fine: "2027-08-31", is_current: true, school_id: schoolId)]
+            let parts = fallbackAnno.split(separator: "/")
+            let startY = parts.first.map(String.init) ?? "\(Calendar.current.component(.year, from: Date()))"
+            let endY = parts.last.map(String.init) ?? "\(Calendar.current.component(.year, from: Date()) + 1)"
+            self.filtroAnno = fallbackAnno
+            self.anniAccademici = [AnnoAccademico(anno: fallbackAnno, data_inizio: "\(startY)-09-01", data_fine: "\(endY)-08-31", is_current: true, school_id: schoolId)]
         }
     }
     
@@ -530,11 +529,13 @@ struct ModalDettaglioCompensiMobile: View {
     
     private func dettaglioRow(_ evt: DettaglioLezioneCompenso) -> some View {
         let dfInput = DateFormatter()
+        dfInput.locale = Locale(identifier: "en_US_POSIX")
         dfInput.dateFormat = "yyyy-MM-dd"
         let dfOutput = DateFormatter()
+        dfOutput.locale = Locale(identifier: "it_IT")
         dfOutput.dateFormat = "dd/MM/yyyy"
         
-        let dateStr = dfInput.date(from: evt.dataLezione).map { dfOutput.string(from: $0) } ?? evt.dataLezione
+        let dateStr = dfInput.date(from: String(evt.dataLezione.prefix(10))).map { dfOutput.string(from: $0) } ?? evt.dataLezione
         
         return HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
@@ -578,9 +579,19 @@ struct RegistroDocenteView: View {
     @State private var showFilters = false
     @State private var editingLezione: LezioneCompleta? = nil
     
-    let stati = ["Tutti gli stati", "Pianificate", "Svolta", "Alunno Assente", "Docente Assente"]
-    let displayFormatter: DateFormatter = { let df = DateFormatter(); df.dateFormat = "dd/MM/yyyy"; return df }()
-    let queryFormatter: DateFormatter = { let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"; return df }()
+    let stati = ["Tutti gli stati", "Pianificate", "Svolta", "Alunno Assente", "Docente Assente", "Elim. in attesa"]
+    let displayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "it_IT")
+        df.dateFormat = "dd/MM/yyyy"
+        return df
+    }()
+    let queryFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
     
     var body: some View {
         ZStack {
@@ -589,7 +600,7 @@ struct RegistroDocenteView: View {
                     Button(action: { showFilters.toggle() }) {
                         HStack {
                             Image(systemName: "line.3.horizontal.decrease").foregroundColor(Theme.accademiaMuted)
-                            Text("Filtri").foregroundColor(Theme.accademiaText)
+                            Text("Filtri (\(statoFilter))").foregroundColor(Theme.accademiaText).font(.system(size: 13))
                         }.padding(8).background(Theme.accademiaInput).cornerRadius(8)
                     }
                     Spacer()
@@ -608,7 +619,7 @@ struct RegistroDocenteView: View {
                                 }
                             }
                         }
-                    }.padding(16).background(Theme.accademiaInput).padding(.horizontal, 16)
+                    }.padding(16).background(Theme.accademiaInput).cornerRadius(12).padding(.horizontal, 16)
                 }
                 
                 registroListContent
@@ -628,6 +639,8 @@ struct RegistroDocenteView: View {
     private var registroListContent: some View {
         if loading {
             Spacer(); ProgressView().progressViewStyle(CircularProgressViewStyle(tint: Theme.accademiaRed)); Spacer()
+        } else if lezioni.isEmpty {
+            Spacer(); Text("Nessuna lezione trovata.").foregroundColor(Theme.accademiaMuted); Spacer()
         } else {
             ScrollView {
                 VStack(spacing: 8) {
@@ -640,22 +653,50 @@ struct RegistroDocenteView: View {
     }
     
     private func registroRow(for l: LezioneCompleta) -> some View {
-        let safeDate = queryFormatter.date(from: l.data_lezione) ?? Date()
-        let isPastOrToday = safeDate <= Date()
+        let datePrefix = String(l.data_lezione.prefix(10))
+        let safeDate = queryFormatter.date(from: datePrefix) ?? Date()
+        let todayStr = queryFormatter.string(from: Date())
+        let isPastOrToday = datePrefix <= todayStr
+        let isPendingDelete = l.richiesta_eliminazione == true
         
         return Button(action: { editingLezione = l }) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(displayFormatter.string(from: safeDate)) - \(String(l.ora_inizio.prefix(5)))")
-                        .font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaMuted)
+                    HStack(spacing: 6) {
+                        Text("\(displayFormatter.string(from: safeDate)) - \(String(l.ora_inizio.prefix(5)))")
+                            .font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accademiaMuted)
+                        if let comp = l.data_competenza, !comp.isEmpty, let compDate = queryFormatter.date(from: String(comp.prefix(10))) {
+                            Text("Rif: \(displayFormatter.string(from: compDate))")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(Color(hex: 0x60A5FA))
+                        }
+                    }
                     Text(l.alunni != nil ? "\(l.alunni!.cognome) \(l.alunni!.nome)" : "Attività / Riunione")
                         .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.accademiaText).multilineTextAlignment(.leading)
                     Text(l.tipi_lezioni?.tipo ?? "").font(.system(size: 12)).foregroundColor(Theme.accademiaMuted)
-                    if l.docente_sostituito_id != nil { Text("Supplenza").font(.system(size: 10, weight: .bold)).foregroundColor(Color(hex: 0xF59E0B)) }
+                    HStack(spacing: 8) {
+                        if l.docente_sostituito_id != nil {
+                            Text("Supplenza")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(Color(hex: 0xF59E0B))
+                        }
+                        if isPendingDelete {
+                            HStack(spacing: 3) {
+                                Image(systemName: "hourglass")
+                                Text("ELIM. IN ATTESA")
+                            }
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(Color(hex: 0xF59E0B))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(hex: 0xF59E0B).opacity(0.2))
+                            .cornerRadius(6)
+                        }
+                    }
                 }
                 Spacer()
                 
-                if l.stato_lezione == "Pianificata" && isPastOrToday {
+                if l.stato_lezione == "Pianificata" && isPastOrToday && !isPendingDelete {
                     HStack(spacing: 8) {
                         Button(action: { updateStato(id: l.id!, stato: "Svolta") }) {
                             Image(systemName: "checkmark").foregroundColor(Color(hex: 0x10B981)).frame(width: 36, height: 36)
@@ -669,26 +710,46 @@ struct RegistroDocenteView: View {
                 } else {
                     Text(l.stato_lezione)
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(l.stato_lezione == "Svolta" ? Color(hex: 0x10B981) : Theme.accademiaRed)
+                        .foregroundColor(colorForStato(l.stato_lezione))
                 }
             }
-            .padding(12).background(Theme.accademiaInput).cornerRadius(8)
+            .padding(12)
+            .background(isPendingDelete ? Color(hex: 0x78350F).opacity(0.22) : Theme.accademiaInput)
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(isPendingDelete ? Color(hex: 0xD97706).opacity(0.6) : Color.clear, lineWidth: 1)
+            )
         }.buttonStyle(PlainButtonStyle())
+    }
+    
+    func colorForStato(_ stato: String) -> Color {
+        switch stato {
+        case "Svolta": return Color(hex: 0x10B981)
+        case "Pianificata": return Color(hex: 0x60A5FA)
+        case "Alunno Assente": return Color(hex: 0xF59E0B)
+        default: return Theme.accademiaRed
+        }
     }
     
     func fetchRegistro() async {
         loading = true
         do {
             var query = supabase.from("registro")
-                .select("id, data_lezione, ora_inizio, durata_minuti, stato_lezione, alunno_id, tipo_lezione_id, docente_id, importo_saldato, note, docente_sostituito_id, recurrence_group_id, contabilizza_docente, tipi_lezioni(id, tipo, modalita, colore_hex, durata_minuti), alunni(id, nome, cognome)")
+                .select("id, data_lezione, data_competenza, ora_inizio, durata_minuti, stato_lezione, alunno_id, tipo_lezione_id, docente_id, school_id, importo_saldato, note, docente_sostituito_id, recurrence_group_id, contabilizza_docente, richiesta_eliminazione, motivo_eliminazione, richiesta_eliminazione_at, tipi_lezioni(id, tipo, modalita, colore_hex, durata_minuti), alunni(id, nome, cognome, stato)")
                 .eq("docente_id", value: docenteId)
             
-            if statoFilter == "Pianificate" { query = query.eq("stato_lezione", value: "Pianificata") }
-            else if statoFilter != "Tutti gli stati" { query = query.eq("stato_lezione", value: statoFilter) }
+            if statoFilter == "Pianificate" {
+                query = query.eq("stato_lezione", value: "Pianificata")
+            } else if statoFilter == "Elim. in attesa" {
+                query = query.eq("richiesta_eliminazione", value: true)
+            } else if statoFilter != "Tutti gli stati" {
+                query = query.eq("stato_lezione", value: statoFilter)
+            }
             
             let result: [LezioneCompleta] = try await query.execute().value
             self.lezioni = Array(result.sorted { ($0.data_lezione + $0.ora_inizio) < ($1.data_lezione + $1.ora_inizio) }.prefix(100))
-        } catch { print(error) }
+        } catch { print("Errore fetch registro: \(error)") }
         loading = false
     }
     
@@ -697,7 +758,7 @@ struct RegistroDocenteView: View {
             do {
                 try await supabase.from("registro").update(StatoLezioneUpdate(stato_lezione: stato)).eq("id", value: id).execute()
                 await fetchRegistro()
-            } catch { print(error) }
+            } catch { print("Errore aggiornamento stato: \(error)") }
         }
     }
 }

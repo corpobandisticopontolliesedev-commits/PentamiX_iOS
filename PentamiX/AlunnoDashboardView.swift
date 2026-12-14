@@ -145,15 +145,17 @@ struct ADDettaglioModalItemUI: Identifiable {
     var note: String? = nil
     let docenteNome: String
     var statoLezione: String? = nil
-    let importoCalcolato: Double
-    let importoSaldatoCalc: Double
     var isDiscount: Bool = false
-    var isVirtual: Bool = false
     var isCopertaPacchetto: Bool = false
     var pacchettoInfo: ADPacchettoInfoUI? = nil
     var isCopertaBorsellino: Bool = false
-    var importoBorsellino: Double = 0.0
     var abbuonoApplicato: Double = 0.0
+}
+
+struct ADDetailModalPayload: Identifiable {
+    let id = UUID()
+    let title: String
+    let items: [ADDettaglioModalItemUI]
 }
 
 struct ADContabilitaRisultato {
@@ -233,10 +235,11 @@ func adRound2(_ v: Double) -> Double {
 }
 
 func adMese(_ dateStr: String, defaultValue: Int = 1) -> Int {
-    guard dateStr.count >= 7 else { return defaultValue }
-    let start = dateStr.index(dateStr.startIndex, offsetBy: 5)
-    let end = dateStr.index(dateStr.startIndex, offsetBy: 7)
-    return Int(dateStr[start..<end]) ?? defaultValue
+    let trimmed = dateStr.trimmingCharacters(in: .whitespaces)
+    guard trimmed.count >= 7 else { return defaultValue }
+    let start = trimmed.index(trimmed.startIndex, offsetBy: 5)
+    let end = trimmed.index(trimmed.startIndex, offsetBy: 7)
+    return Int(trimmed[start..<end]) ?? defaultValue
 }
 
 func adStatoAttivo(_ s: String?) -> Bool {
@@ -970,10 +973,8 @@ struct AlunnoDashboardView: View {
             }
             self.schoolId = profiloBase.school_id
 
+            // Solo ruoli supportati su app mobile (Docente, Alunno, Genitore)
             var ruoliList: [ADRuoloDisponibileAlunno] = []
-            if let ruolo = profiloBase.ruolo, ["Admin", "Gestore", "Segreteria"].contains(ruolo) {
-                ruoliList.append(ADRuoloDisponibileAlunno(id: "admin_base", label: "Area \(ruolo)", type: ruolo))
-            }
             if let linkDoc = profiloBase.link_docente_id {
                 ruoliList.append(ADRuoloDisponibileAlunno(id: "docente_\(linkDoc)", label: "Area Insegnante", type: "Docente"))
             }
@@ -995,7 +996,9 @@ struct AlunnoDashboardView: View {
             self.activeUserProfiles = profiliUnivoci
 
             let storedRole = UserDefaults.standard.string(forKey: "accademia_active_role") ?? (profiloBase.ruolo ?? "Alunno")
-            let activeProfile = profiliUnivoci.first(where: { $0.type == storedRole }) ?? profiliUnivoci.first
+            let activeProfile = profiliUnivoci.first(where: { $0.type == storedRole })
+                ?? profiliUnivoci.first(where: { $0.type == "Alunno" || $0.type == "Genitore" })
+                ?? profiliUnivoci.first
             let activeType = activeProfile?.type ?? storedRole
 
             var uniqueIds: Set<String> = []
@@ -1095,15 +1098,9 @@ struct ContabilitaCompletaAlunnoView: View {
     @State private var rawEventiElaborati: [ADEventoElaboratoUI] = []
     @State private var rawPagamenti: [ADPagamentoDB] = []
     @State private var rawDettagliPag: [ADDettaglioPagDB] = []
-    @State private var rawLezioniMap: [String: ADRegistroDB] = [:]
     @State private var rawDocentiMap: [String: String] = [:]
-    @State private var rawPrezziMap: [String: Double] = [:]
-    @State private var rawQuotaBase: Double = 0.0
 
-    @State private var showDetailModal = false
-    @State private var detailModalTitle = ""
-    @State private var detailModalType = "dovuto"
-    @State private var detailModalItems: [ADDettaglioModalItemUI] = []
+    @State private var activeDetailModal: ADDetailModalPayload? = nil
 
     var activeDocenteObj: ADDocenteRiepilogoUI? {
         docentiRiepilogo.first(where: { $0.id == selectedDocenteFilter })
@@ -1264,7 +1261,7 @@ struct ContabilitaCompletaAlunnoView: View {
                                 }
                             }
 
-                            Text("Scorri i mesi e tocca D: (Dovuto) o P: (Pagato) per aprire il dettaglio.")
+                            Text("Scorri i mesi e tocca D: (Dovuto) per aprire il dettaglio lezioni.")
                                 .font(.system(size: 11).italic())
                                 .foregroundColor(Theme.accademiaMuted)
                                 .padding(.horizontal, 16)
@@ -1279,8 +1276,7 @@ struct ContabilitaCompletaAlunnoView: View {
                                             isIscrizione: true,
                                             isTotal: false,
                                             showPlusPrefix: false,
-                                            onTapDovuto: { openCellDetail(mese: 0, tipo: "dovuto", docenteId: nil) },
-                                            onTapPagato: { openCellDetail(mese: 0, tipo: "pagato", docenteId: nil) }
+                                            onTapDovuto: { openDovutoDetail(mese: 0, docenteId: nil) }
                                         )
                                     }
                                     ForEach(AD_MESI_COLONNE, id: \.val) { m in
@@ -1293,8 +1289,7 @@ struct ContabilitaCompletaAlunnoView: View {
                                             isIscrizione: false,
                                             isTotal: false,
                                             showPlusPrefix: false,
-                                            onTapDovuto: { openCellDetail(mese: m.val, tipo: "dovuto", docenteId: activeDocenteObj?.id) },
-                                            onTapPagato: { openCellDetail(mese: m.val, tipo: "pagato", docenteId: activeDocenteObj?.id) }
+                                            onTapDovuto: { openDovutoDetail(mese: m.val, docenteId: activeDocenteObj?.id) }
                                         )
                                     }
                                     MeseCardMobileSwiftView(
@@ -1303,8 +1298,7 @@ struct ContabilitaCompletaAlunnoView: View {
                                         isIscrizione: true,
                                         isTotal: true,
                                         showPlusPrefix: activeDocenteObj == nil,
-                                        onTapDovuto: {},
-                                        onTapPagato: {}
+                                        onTapDovuto: nil
                                     )
                                 }
                                 .padding(16)
@@ -1319,8 +1313,8 @@ struct ContabilitaCompletaAlunnoView: View {
             }
         }
         .task(id: alunno.id) { await fetchContabilitaCompleta() }
-        .sheet(isPresented: $showDetailModal) {
-            ADModalDettaglioCellaSheet(title: detailModalTitle, modalType: detailModalType, items: detailModalItems)
+        .sheet(item: $activeDetailModal) { payload in
+            ADModalDettaglioCellaSheet(title: payload.title, items: payload.items)
         }
         .alert("Account Sospeso", isPresented: $showSospeso) {
             Button("Ho capito", role: .cancel) {}
@@ -1375,7 +1369,6 @@ struct ContabilitaCompletaAlunnoView: View {
             let feeAlunno = feeMap[activeAnagrafica.school_id ?? ""] ?? 0.0
             let feeSchool = feeMap[schoolId ?? ""] ?? 0.0
             let quotaDovuta = feeAlunno > 0.0 ? feeAlunno : (feeSchool > 0.0 ? feeSchool : (aaList.first?.quota_iscrizione ?? 0.0))
-            self.rawQuotaBase = quotaDovuta
 
             let parts = currentAA.split(separator: "/")
             let defaultStartYear = Calendar.current.component(.year, from: Date())
@@ -1407,10 +1400,6 @@ struct ContabilitaCompletaAlunnoView: View {
                 .execute().value
             onDataLoaded(alunno.id, lezioniData, docMap, currentAA, scuolaInfo)
 
-            var lezMap: [String: ADRegistroDB] = [:]
-            for l in lezioniData { lezMap[l.id] = l }
-            self.rawLezioniMap = lezMap
-
             var tariffeQuery = supabase
                 .from("tariffe")
                 .select("tipo_lezione, costo, school_id")
@@ -1425,7 +1414,6 @@ struct ContabilitaCompletaAlunnoView: View {
                 prezziMap[t.tipo_lezione] = c
                 if let s = t.school_id { prezziMap["\(s)_\(t.tipo_lezione)"] = c }
             }
-            self.rawPrezziMap = prezziMap
 
             var pacchettiQuery = supabase
                 .from("tariffe_pacchetti")
@@ -1496,22 +1484,17 @@ struct ContabilitaCompletaAlunnoView: View {
         if let esistente = fetchError { fetchError = esistente + "\n" + msg } else { fetchError = msg }
     }
 
-    // MARK: Dettaglio celle (allineato 100% a handleCellClick di DashboardAlunno.jsx)
-    func openCellDetail(mese: Int, tipo: String, docenteId: String?) {
+    // MARK: Dettaglio lezioni sul Dovuto (senza importi)
+    func openDovutoDetail(mese: Int, docenteId: String?) {
         let nomeCompleto = "\(alunno.cognome ?? "") \(alunno.nome ?? "")".trimmingCharacters(in: .whitespaces)
         let meseLabel = AD_NOMI_MESI_ESTESI[mese] ?? "Mese"
-        detailModalTitle = tipo == "dovuto"
-            ? "Dettaglio Dovuto - \(nomeCompleto) - \(meseLabel)"
-            : "Dettaglio Pagato - \(nomeCompleto) - \(meseLabel)"
-        detailModalType = tipo
+        let title = "Dettaglio Dovuto - \(nomeCompleto) - \(meseLabel)"
 
         var items: [ADDettaglioModalItemUI]
         if docenteId == "extra" {
             items = itemsExtra(mese: mese)
-        } else if tipo == "dovuto" {
-            items = itemsDovuto(mese: mese, docenteId: docenteId)
         } else {
-            items = itemsPagato(mese: mese, docenteId: docenteId)
+            items = itemsDovuto(mese: mese, docenteId: docenteId)
         }
 
         items.sort { a, b in
@@ -1520,8 +1503,8 @@ struct ContabilitaCompletaAlunnoView: View {
             if dA != dB { return dA < dB }
             return !a.isDiscount && b.isDiscount
         }
-        self.detailModalItems = items
-        self.showDetailModal = true
+
+        self.activeDetailModal = ADDetailModalPayload(title: title, items: items)
     }
 
     func itemsExtra(mese: Int) -> [ADDettaglioModalItemUI] {
@@ -1533,18 +1516,15 @@ struct ContabilitaCompletaAlunnoView: View {
             var pMese = adMese(p.data_pagamento ?? "", defaultValue: 0)
             if pMese == 8 { pMese = 7 }
             if pMese != mese { continue }
-            let imp = p.importo ?? 0.0
             var nota = p.metodo_pagamento ?? ""
             if let n = p.note, !n.isEmpty { nota += " - \(n)" }
             items.append(ADDettaglioModalItemUI(
                 dataRaw: p.data_pagamento ?? "",
                 dataDisplay: adFormatDateIT(p.data_pagamento),
                 desc: p.tipologia ?? "Evento Extra",
-                note: nota,
+                note: nota.isEmpty ? nil : nota,
                 docenteNome: "Segreteria",
-                statoLezione: "Saldato",
-                importoCalcolato: imp,
-                importoSaldatoCalc: imp
+                statoLezione: "Saldato"
             ))
         }
         return items
@@ -1558,9 +1538,7 @@ struct ContabilitaCompletaAlunnoView: View {
                 dataRaw: "\(annoCorrente.prefix(4))-09-01",
                 dataDisplay: "-",
                 desc: "Quota Iscrizione Base",
-                docenteNome: "-",
-                importoCalcolato: rawQuotaBase,
-                importoSaldatoCalc: iscrizioneCell.pagato
+                docenteNome: "-"
             ))
             for s in rawPagamenti where s.tipologia == "Sconto Iscrizione" {
                 items.append(ADDettaglioModalItemUI(
@@ -1569,8 +1547,6 @@ struct ContabilitaCompletaAlunnoView: View {
                     desc: "Sconto Applicato",
                     note: s.note,
                     docenteNome: "Segreteria",
-                    importoCalcolato: -(s.importo ?? 0.0),
-                    importoSaldatoCalc: 0.0,
                     isDiscount: true
                 ))
             }
@@ -1610,31 +1586,21 @@ struct ContabilitaCompletaAlunnoView: View {
                     desc: l.descrizione_sconto ?? "Sconto",
                     note: l.dettaglio_settimana,
                     docenteNome: "Sistema Sconti",
-                    importoCalcolato: l.costo_calcolato,
-                    importoSaldatoCalc: l.costo_calcolato,
-                    isDiscount: true,
-                    isVirtual: true
+                    isDiscount: true
                 ))
             } else {
                 let abbuonoLez = abbuonoPerLezione[l.id] ?? 0.0
-                let baseCost: Double = (l.is_coperta_pacchetto && l.pacchetto_info?.isOmaggio == true) ? 0.0 : adResolveCost(l, rawPrezziMap)
-                let costToDisplay = max(0.0, adRound2(baseCost - abbuonoLez))
-                let rawSaldato = l.is_coperta_pacchetto ? baseCost : l.saldato_effettivo
-                let saldatoToDisplay = l.is_coperta_pacchetto ? costToDisplay : max(0.0, adRound2(rawSaldato - abbuonoLez))
                 let tipo = l.tipo_lezione ?? ""
                 items.append(ADDettaglioModalItemUI(
                     dataRaw: dRaw,
                     dataDisplay: dataDisp,
                     desc: tipo.isEmpty ? "Lezione" : tipo,
-                    note: nil, // Allineato a DashboardAlunno.jsx: le note del registro non vengono mostrate all'alunno
+                    note: nil,
                     docenteNome: docName,
                     statoLezione: l.stato_lezione,
-                    importoCalcolato: costToDisplay,
-                    importoSaldatoCalc: saldatoToDisplay,
                     isCopertaPacchetto: l.is_coperta_pacchetto,
                     pacchettoInfo: l.pacchetto_info,
                     isCopertaBorsellino: l.is_coperta_borsellino,
-                    importoBorsellino: l.importo_borsellino,
                     abbuonoApplicato: abbuonoLez
                 ))
             }
@@ -1655,120 +1621,12 @@ struct ContabilitaCompletaAlunnoView: View {
                     desc: p.tipologia ?? "Abbuono / Sconto",
                     note: (p.note?.isEmpty == false) ? p.note : "Abbuono manuale",
                     docenteNome: "Segreteria",
-                    importoCalcolato: -residuo,
-                    importoSaldatoCalc: 0.0,
                     isDiscount: true
                 ))
             }
         }
         return items
     }
-
-    func itemsPagato(mese: Int, docenteId: String?) -> [ADDettaglioModalItemUI] {
-        var items: [ADDettaglioModalItemUI] = []
-
-        if mese == 0 {
-            for p in rawPagamenti {
-                let tLow = (p.tipologia ?? "").lowercased()
-                if !(tLow.contains("iscrizione") && p.tipologia != "Sconto Iscrizione") { continue }
-                let imp = p.importo ?? 0.0
-                items.append(ADDettaglioModalItemUI(
-                    dataRaw: p.data_pagamento ?? "",
-                    dataDisplay: adFormatDateIT(p.data_pagamento),
-                    desc: "Iscrizione (\(p.metodo_pagamento ?? "-"))",
-                    note: p.note,
-                    docenteNome: "-",
-                    importoCalcolato: imp,
-                    importoSaldatoCalc: imp
-                ))
-            }
-            return items
-        }
-        if docenteId == "sconti" { return items }
-
-        var pagMap: [String: ADPagamentoDB] = [:]
-        for p in rawPagamenti { pagMap[p.id] = p }
-
-        var matchingLezIds = Set<String>()
-        for l in rawLezioniMap.values {
-            let lMese = adMese(adDataRif(l.data_lezione, l.data_competenza), defaultValue: 0)
-            if lMese == mese && (docenteId == nil || l.docente_id == docenteId) {
-                matchingLezIds.insert(l.id)
-            }
-        }
-
-        var groups: [String: ADPayGroup] = [:]
-        for det in rawDettagliPag where matchingLezIds.contains(det.registro_id) {
-            guard let pay = pagMap[det.pagamento_id] else { continue }
-            if adIsAbbuonoPayment(pay) { continue }
-            var grp = groups[pay.id] ?? ADPayGroup(pay: pay)
-            grp.details.append(det)
-            let lez = rawLezioniMap[det.registro_id]
-            grp.docNames.insert(rawDocentiMap[lez?.docente_id ?? ""] ?? "-")
-            groups[pay.id] = grp
-        }
-
-        for grp in groups.values {
-            let p = grp.pay
-            var parti: [String] = []
-            for d in grp.details {
-                let lez = rawLezioniMap[d.registro_id]
-                var rif = ""
-                if let c = lez?.data_competenza, !c.trimmingCharacters(in: .whitespaces).isEmpty {
-                    rif = " [Rif: \(adFormatDateIT(c))]"
-                }
-                let tipo = lez?.tipi_lezioni?.tipo ?? "Lez."
-                parti.append("\(adFormatDateIT(lez?.data_lezione))\(rif) (\(tipo) - €\(adFormatAmount(d.importo_coperto ?? 0.0)))")
-            }
-            var nota = "Copre: \(parti.joined(separator: ", "))"
-            if let n = p.note, !n.isEmpty { nota += " | Note: \(n)" }
-            let imp = p.importo ?? 0.0
-            items.append(ADDettaglioModalItemUI(
-                dataRaw: p.data_pagamento ?? "",
-                dataDisplay: adFormatDateIT(p.data_pagamento),
-                desc: "\(p.tipologia ?? "Pagamento") (\(p.metodo_pagamento ?? "-"))",
-                note: nota,
-                docenteNome: grp.docNames.sorted().joined(separator: ", "),
-                importoCalcolato: imp,
-                importoSaldatoCalc: imp
-            ))
-        }
-
-        // Allineato a DashboardAlunno.jsx: in Dettaglio Pagato aggiunge le lezioni coperte da pacchetto prepagato
-        for l in rawEventiElaborati {
-            if !l.is_coperta_pacchetto { continue }
-            let dRaw = adDataRif(l.data_lezione, l.data_competenza)
-            let lMese = adMese(dRaw, defaultValue: 0)
-            if lMese != mese || l.stato_lezione == "Pianificata" || l.stato_lezione == "Docente Assente" { continue }
-            if let dId = docenteId, l.docente_id != dId { continue }
-
-            let docName = rawDocentiMap[l.docente_id ?? ""] ?? "-"
-            let t = l.tipo_lezione ?? ""
-            let baseCost = adResolveCost(l, rawPrezziMap)
-            let costDisp = l.pacchetto_info?.isOmaggio == true ? 0.0 : baseCost
-            let corr = l.pacchetto_info?.corrente ?? 0
-            let tot = l.pacchetto_info?.totale ?? 0
-            let dataDisp = adDataDisplay(l.data_lezione, l.data_competenza)
-
-            items.append(ADDettaglioModalItemUI(
-                dataRaw: dRaw,
-                dataDisplay: dataDisp,
-                desc: "Pacchetto prepagato",
-                note: "Copre lez. del \(adFormatDateIT(l.data_lezione)) (\(t)) - Lez. \(corr)/\(tot)",
-                docenteNome: docName,
-                importoCalcolato: costDisp,
-                importoSaldatoCalc: costDisp,
-                isCopertaPacchetto: true
-            ))
-        }
-        return items
-    }
-}
-
-struct ADPayGroup {
-    let pay: ADPagamentoDB
-    var details: [ADDettaglioPagDB] = []
-    var docNames: Set<String> = []
 }
 
 struct MeseCardMobileSwiftView: View {
@@ -1777,8 +1635,7 @@ struct MeseCardMobileSwiftView: View {
     let isIscrizione: Bool
     let isTotal: Bool
     let showPlusPrefix: Bool
-    let onTapDovuto: () -> Void
-    let onTapPagato: () -> Void
+    let onTapDovuto: (() -> Void)?
 
     var diff: Double { cell.pagato - cell.dovuto }
     var hasData: Bool {
@@ -1802,7 +1659,24 @@ struct MeseCardMobileSwiftView: View {
                     .frame(height: 92)
             } else {
                 VStack(spacing: 6) {
-                    Button(action: { if !isTotal { onTapDovuto() } }) {
+                    if let tapAction = onTapDovuto, !isTotal {
+                        Button(action: tapAction) {
+                            HStack {
+                                Text("D:").font(.system(size: 11, weight: .medium)).foregroundColor(Theme.accademiaMuted)
+                                Spacer()
+                                Text("€ \(adFormatAmount(cell.dovuto))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(Color(hex: 0xD1D5DB))
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity)
+                            .background(Color.white.opacity(0.06))
+                            .cornerRadius(6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    } else {
                         HStack {
                             Text("D:").font(.system(size: 11, weight: .medium)).foregroundColor(Theme.accademiaMuted)
                             Spacer()
@@ -1812,25 +1686,18 @@ struct MeseCardMobileSwiftView: View {
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
-                        .background(!isTotal ? Color.white.opacity(0.04) : Color.clear)
-                        .cornerRadius(6)
                     }
-                    .buttonStyle(PlainButtonStyle())
 
-                    Button(action: { if !isTotal { onTapPagato() } }) {
-                        HStack {
-                            Text("P:").font(.system(size: 11, weight: .bold)).foregroundColor(.white)
-                            Spacer()
-                            Text("€ \(adFormatAmount(cell.pagato))")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundColor(.white)
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(!isTotal ? Color.white.opacity(0.04) : Color.clear)
-                        .cornerRadius(6)
+                    // Riga P: (Pagato) solo lettura, senza apertura modale
+                    HStack {
+                        Text("P:").font(.system(size: 11, weight: .bold)).foregroundColor(.white)
+                        Spacer()
+                        Text("€ \(adFormatAmount(cell.pagato))")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
 
                     Divider().background(Color(hex: 0x4B5563))
                     let isOk = isTotal ? (diff >= -0.1) : (diff >= -0.01)
@@ -1849,7 +1716,7 @@ struct MeseCardMobileSwiftView: View {
     }
 }
 
-// MARK: - Modal Dettaglio Cella
+// MARK: - Modal Dettaglio Lezioni (Senza Importi)
 enum ADDialogRow: Identifiable {
     case week(id: String, label: String)
     case entry(item: ADDettaglioModalItemUI)
@@ -1864,7 +1731,6 @@ enum ADDialogRow: Identifiable {
 
 struct ADDettaglioEntryCard: View {
     let item: ADDettaglioModalItemUI
-    let isPagamento: Bool
 
     var bgCol: Color {
         if item.isDiscount { return Color(hex: 0x14532D).opacity(0.18) }
@@ -1890,7 +1756,7 @@ struct ADDettaglioEntryCard: View {
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(Theme.accademiaMuted)
                 Spacer()
-                if !isPagamento, let st = item.statoLezione, !st.isEmpty {
+                if let st = item.statoLezione, !st.isEmpty {
                     let col = statoColor(st)
                     Text(st.uppercased())
                         .font(.system(size: 9, weight: .bold))
@@ -1930,13 +1796,13 @@ struct ADDettaglioEntryCard: View {
                     .foregroundColor(Color(hex: 0x60A5FA))
             }
 
-            if !isPagamento && item.isCopertaBorsellino {
+            if item.isCopertaBorsellino {
                 Text("Coperta da Borsellino Virtuale")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(Color(hex: 0xC084FC))
             }
 
-            if !isPagamento && item.abbuonoApplicato > 0.009 {
+            if item.abbuonoApplicato > 0.009 {
                 HStack(spacing: 4) {
                     Image(systemName: "tag.fill").font(.system(size: 10)).foregroundColor(Color(hex: 0xFB923C))
                     Text("Abbuono / Sconto applicato")
@@ -1959,11 +1825,6 @@ struct ADDettaglioEntryCard: View {
                     }
                 }
                 Spacer()
-                if isPagamento {
-                    Text("Saldato: \(item.isDiscount ? "" : "€ ")\(adFormatAmount(item.importoSaldatoCalc))")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(hex: 0x4ADE80))
-                }
             }
             .padding(.top, 4)
         }
@@ -1976,10 +1837,8 @@ struct ADDettaglioEntryCard: View {
 
 struct ADModalDettaglioCellaSheet: View {
     let title: String
-    let modalType: String
     let items: [ADDettaglioModalItemUI]
     @Environment(\.dismiss) var dismiss
-    var isPagamento: Bool { modalType == "pagato" }
 
     func weekLabel(_ dateStr: String) -> (key: String, label: String)? {
         if dateStr.isEmpty || dateStr == "-" { return nil }
@@ -2003,7 +1862,7 @@ struct ADModalDettaglioCellaSheet: View {
         var list: [ADDialogRow] = []
         var currentWeek: String? = nil
         for (idx, item) in items.enumerated() {
-            if !isPagamento, let w = weekLabel(item.dataRaw), w.key != currentWeek {
+            if let w = weekLabel(item.dataRaw), w.key != currentWeek {
                 currentWeek = w.key
                 list.append(.week(id: "wk-\(w.key)-\(idx)", label: w.label))
             }
@@ -2017,14 +1876,14 @@ struct ADModalDettaglioCellaSheet: View {
             HStack {
                 Text(title.uppercased())
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(isPagamento ? Color(hex: 0x4ADE80) : Color(hex: 0xFCA5A5))
+                    .foregroundColor(Color(hex: 0xFCA5A5))
                 Spacer()
                 Button(action: { dismiss() }) {
                     Image(systemName: "xmark.circle.fill").foregroundColor(.white).font(.title3)
                 }
             }
             .padding()
-            .background(isPagamento ? Color(hex: 0x14532D).opacity(0.6) : Color(hex: 0x7F1D1D).opacity(0.6))
+            .background(Color(hex: 0x7F1D1D).opacity(0.6))
 
             if items.isEmpty {
                 Spacer()
@@ -2046,7 +1905,7 @@ struct ADModalDettaglioCellaSheet: View {
                                     .background(Color(hex: 0x1F2937))
                                     .cornerRadius(6)
                             case .entry(let item):
-                                ADDettaglioEntryCard(item: item, isPagamento: isPagamento)
+                                ADDettaglioEntryCard(item: item)
                             }
                         }
                     }
@@ -2188,7 +2047,6 @@ struct RegistroLezioniAlunnoView: View {
                     }
                 }
 
-                // Controlli ordinamento allineati alle colonne cliccabili della webapp
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(ADRegistroSortKey.allCases, id: \.self) { key in
