@@ -1,6 +1,73 @@
 import SwiftUI
 import Supabase
 
+// MARK: - Helper Decoding Flessibile (allineato al parser lenient di Android)
+private extension KeyedDecodingContainer {
+    func adDecodeFlexibleString(forKey key: Key) throws -> String {
+        if let str = try? decode(String.self, forKey: key) {
+            return str
+        }
+        if let intVal = try? decode(Int64.self, forKey: key) {
+            return String(intVal)
+        }
+        if let dblVal = try? decode(Double.self, forKey: key) {
+            if dblVal.truncatingRemainder(dividingBy: 1) == 0 {
+                return String(Int64(dblVal))
+            }
+            return String(dblVal)
+        }
+        return try decode(String.self, forKey: key)
+    }
+
+    func adDecodeFlexibleStringIfPresent(forKey key: Key) -> String? {
+        guard contains(key) else { return nil }
+        if (try? decodeNil(forKey: key)) == true { return nil }
+        if let str = try? decode(String.self, forKey: key) {
+            return str
+        }
+        if let intVal = try? decode(Int64.self, forKey: key) {
+            return String(intVal)
+        }
+        if let dblVal = try? decode(Double.self, forKey: key) {
+            if dblVal.truncatingRemainder(dividingBy: 1) == 0 {
+                return String(Int64(dblVal))
+            }
+            return String(dblVal)
+        }
+        return nil
+    }
+
+    func adDecodeFlexibleDoubleIfPresent(forKey key: Key) -> Double? {
+        guard contains(key) else { return nil }
+        if (try? decodeNil(forKey: key)) == true { return nil }
+        if let dblVal = try? decode(Double.self, forKey: key) {
+            return dblVal
+        }
+        if let intVal = try? decode(Int64.self, forKey: key) {
+            return Double(intVal)
+        }
+        if let str = try? decode(String.self, forKey: key) {
+            return Double(str.replacingOccurrences(of: ",", with: "."))
+        }
+        return nil
+    }
+
+    func adDecodeFlexibleIntIfPresent(forKey key: Key) -> Int? {
+        guard contains(key) else { return nil }
+        if (try? decodeNil(forKey: key)) == true { return nil }
+        if let intVal = try? decode(Int.self, forKey: key) {
+            return intVal
+        }
+        if let dblVal = try? decode(Double.self, forKey: key) {
+            return Int(dblVal)
+        }
+        if let str = try? decode(String.self, forKey: key) {
+            return Int(str)
+        }
+        return nil
+    }
+}
+
 // MARK: - Modelli di Supporto DB (Sicuri JSON)
 struct ADUtenteAlunno: Codable { let alunno_id: String }
 struct ADScuolaDB: Codable { let nome: String?; let logo_url: String? }
@@ -20,7 +87,22 @@ struct ADAnnoRes: Codable {
     let is_current: Bool?
 }
 struct ADDocenteDB: Codable { let id: String; let nome: String?; let cognome: String? }
-struct ADTipoLezioneDB: Codable { let id: String?; let tipo: String?; let modalita: String? }
+struct ADTipoLezioneDB: Codable {
+    let id: String?
+    let tipo: String?
+    let modalita: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, tipo, modalita
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.adDecodeFlexibleStringIfPresent(forKey: .id)
+        tipo = c.adDecodeFlexibleStringIfPresent(forKey: .tipo)
+        modalita = c.adDecodeFlexibleStringIfPresent(forKey: .modalita)
+    }
+}
 struct ADRegistroDB: Codable, Identifiable {
     let id: String
     let alunno_id: String?
@@ -53,6 +135,31 @@ struct ADPacchettoRuleDB: Codable {
     let sconto: Double?
     let school_id: String?
     let descrizione: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, nome_pacchetto, tipo_pacchetto, tipo_lezione, tipo_lezione_a, tipo_lezione_b,
+             numero_lezioni, num_lezioni_totali, lezioni_totali, lezioni_pagate,
+             costo_pacchetto, sconto_percentuale, sconto, school_id, descrizione
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.adDecodeFlexibleStringIfPresent(forKey: .id)
+        nome_pacchetto = c.adDecodeFlexibleStringIfPresent(forKey: .nome_pacchetto)
+        tipo_pacchetto = c.adDecodeFlexibleStringIfPresent(forKey: .tipo_pacchetto)
+        tipo_lezione = c.adDecodeFlexibleStringIfPresent(forKey: .tipo_lezione)
+        tipo_lezione_a = c.adDecodeFlexibleStringIfPresent(forKey: .tipo_lezione_a)
+        tipo_lezione_b = c.adDecodeFlexibleStringIfPresent(forKey: .tipo_lezione_b)
+        numero_lezioni = c.adDecodeFlexibleIntIfPresent(forKey: .numero_lezioni)
+        num_lezioni_totali = c.adDecodeFlexibleIntIfPresent(forKey: .num_lezioni_totali)
+        lezioni_totali = c.adDecodeFlexibleIntIfPresent(forKey: .lezioni_totali)
+        lezioni_pagate = c.adDecodeFlexibleIntIfPresent(forKey: .lezioni_pagate)
+        costo_pacchetto = c.adDecodeFlexibleDoubleIfPresent(forKey: .costo_pacchetto)
+        sconto_percentuale = c.adDecodeFlexibleDoubleIfPresent(forKey: .sconto_percentuale)
+        sconto = c.adDecodeFlexibleDoubleIfPresent(forKey: .sconto)
+        school_id = c.adDecodeFlexibleStringIfPresent(forKey: .school_id)
+        descrizione = c.adDecodeFlexibleStringIfPresent(forKey: .descrizione)
+    }
 }
 struct ADPagamentoDB: Codable {
     let id: String
@@ -67,8 +174,45 @@ struct ADPagamentoDB: Codable {
     let stato: String?
     let anno_accademico: String?
     let pacchetto_id: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, alunno_id, docente_id, importo, tipologia, metodo_pagamento,
+             data_pagamento, data_inizio_validita_pacchetto, note, stato,
+             anno_accademico, pacchetto_id
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.adDecodeFlexibleString(forKey: .id)
+        alunno_id = c.adDecodeFlexibleStringIfPresent(forKey: .alunno_id)
+        docente_id = c.adDecodeFlexibleStringIfPresent(forKey: .docente_id)
+        importo = c.adDecodeFlexibleDoubleIfPresent(forKey: .importo)
+        tipologia = c.adDecodeFlexibleStringIfPresent(forKey: .tipologia)
+        metodo_pagamento = c.adDecodeFlexibleStringIfPresent(forKey: .metodo_pagamento)
+        data_pagamento = c.adDecodeFlexibleStringIfPresent(forKey: .data_pagamento)
+        data_inizio_validita_pacchetto = c.adDecodeFlexibleStringIfPresent(forKey: .data_inizio_validita_pacchetto)
+        note = c.adDecodeFlexibleStringIfPresent(forKey: .note)
+        stato = c.adDecodeFlexibleStringIfPresent(forKey: .stato)
+        anno_accademico = c.adDecodeFlexibleStringIfPresent(forKey: .anno_accademico)
+        pacchetto_id = c.adDecodeFlexibleStringIfPresent(forKey: .pacchetto_id)
+    }
 }
-struct ADDettaglioPagDB: Codable { let pagamento_id: String; let registro_id: String; let importo_coperto: Double? }
+struct ADDettaglioPagDB: Codable {
+    let pagamento_id: String
+    let registro_id: String
+    let importo_coperto: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case pagamento_id, registro_id, importo_coperto
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pagamento_id = try c.adDecodeFlexibleString(forKey: .pagamento_id)
+        registro_id = try c.adDecodeFlexibleString(forKey: .registro_id)
+        importo_coperto = c.adDecodeFlexibleDoubleIfPresent(forKey: .importo_coperto)
+    }
+}
 struct ADUtenteDashboardData: Codable {
     let id: String?
     let ruolo: String?
@@ -962,10 +1106,11 @@ struct AlunnoDashboardView: View {
         loadingProfilo = true
         do {
             let user = try await supabase.auth.session.user
+            let authUserId = user.id.uuidString.lowercased()
             let profili: [ADUtenteDashboardData] = try await supabase
                 .from("utenti")
                 .select("id, ruolo, school_id, link_docente_id, link_alunno_id")
-                .eq("id", value: user.id.uuidString)
+                .eq("id", value: authUserId)
                 .execute().value
             guard let profiloBase = profili.first else {
                 loadingProfilo = false
@@ -985,7 +1130,7 @@ struct AlunnoDashboardView: View {
             let ponte: [ADUtenteAlunno] = (try? await supabase
                 .from("utenti_alunni")
                 .select("alunno_id")
-                .eq("utente_id", value: user.id.uuidString)
+                .eq("utente_id", value: authUserId)
                 .execute().value) ?? []
             if !ponte.isEmpty {
                 ruoliList.append(ADRuoloDisponibileAlunno(id: "genitore_base", label: "Area Famiglia (Genitore)", type: "Genitore"))
@@ -1388,7 +1533,7 @@ struct ContabilitaCompletaAlunnoView: View {
             }
             self.rawDocentiMap = docMap
 
-            let lezioniData: [ADRegistroDB] = try await supabase
+            let rawLezioniData: [ADRegistroDB] = try await supabase
                 .from("registro")
                 .select("id, alunno_id, docente_id, data_lezione, data_competenza, ora_inizio, durata_minuti, importo_saldato, stato_lezione, tipo_lezione_id, tipi_lezioni(id, tipo, modalita), note, school_id")
                 .eq("alunno_id", value: alunno.id)
@@ -1398,6 +1543,10 @@ struct ContabilitaCompletaAlunnoView: View {
                 .order("ora_inizio", ascending: true)
                 .limit(10000)
                 .execute().value
+            let lezioniData = rawLezioniData.sorted { a, b in
+                if a.data_lezione != b.data_lezione { return a.data_lezione < b.data_lezione }
+                return (a.ora_inizio ?? "") < (b.ora_inizio ?? "")
+            }
             onDataLoaded(alunno.id, lezioniData, docMap, currentAA, scuolaInfo)
 
             var tariffeQuery = supabase
@@ -1420,7 +1569,12 @@ struct ContabilitaCompletaAlunnoView: View {
                 .select("*")
                 .eq("anno_accademico", value: currentAA)
             if let sid = effectiveSchoolId { pacchettiQuery = pacchettiQuery.eq("school_id", value: sid) }
-            let pacchettiData: [ADPacchettoRuleDB] = (try? await pacchettiQuery.limit(10000).execute().value) ?? []
+            var pacchettiData: [ADPacchettoRuleDB] = []
+            do {
+                pacchettiData = try await pacchettiQuery.limit(10000).execute().value
+            } catch {
+                segnala("tariffe_pacchetti", error)
+            }
 
             var pagamentiData: [ADPagamentoDB] = []
             do {
@@ -2173,7 +2327,7 @@ struct RegistroLezioniAlunnoView: View {
             }
             self.docentiMap = dMap
 
-            self.lezioni = try await supabase
+            let rawLez: [ADRegistroDB] = try await supabase
                 .from("registro")
                 .select("id, alunno_id, docente_id, data_lezione, data_competenza, ora_inizio, durata_minuti, importo_saldato, stato_lezione, tipo_lezione_id, tipi_lezioni(id, tipo, modalita), note, school_id")
                 .eq("alunno_id", value: alunnoId)
@@ -2183,6 +2337,10 @@ struct RegistroLezioniAlunnoView: View {
                 .order("ora_inizio", ascending: true)
                 .limit(10000)
                 .execute().value
+            self.lezioni = rawLez.sorted { a, b in
+                if a.data_lezione != b.data_lezione { return a.data_lezione < b.data_lezione }
+                return (a.ora_inizio ?? "") < (b.ora_inizio ?? "")
+            }
         } catch {
             print("Errore loadRegistro: \(error)")
         }
