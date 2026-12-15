@@ -93,7 +93,7 @@ struct AgendaDocenteView: View {
                             alunno_id: nil,
                             tipo_lezione_id: nil,
                             docente_id: docenteId,
-                            school_id: schoolId,
+                            school_id: cleanSchoolId(schoolId),
                             note: nil,
                             importo_saldato: nil,
                             docente_sostituito_id: nil,
@@ -305,6 +305,7 @@ struct ModalEventoDialog: View {
     
     @State private var hasInitialized = false
     @State private var loadingInitData = false
+    @State private var resolvedSchoolId: String?
     
     // Liste locali verificate direttamente dal DB (sempre sincronizzate e filtrate per docente)
     @State private var localAlunni: [AlunnoRef]
@@ -366,7 +367,7 @@ struct ModalEventoDialog: View {
         isSupplenza ? alunniSupplenza : localAlunni
     }
     private var effectiveSchoolId: String? {
-        schoolId ?? lezione.school_id
+        cleanSchoolId(resolvedSchoolId) ?? cleanSchoolId(schoolId) ?? cleanSchoolId(lezione.school_id)
     }
     
     private let dfDate: DateFormatter = {
@@ -440,6 +441,7 @@ struct ModalEventoDialog: View {
             return ""
         }()
         
+        _resolvedSchoolId = State(initialValue: cleanSchoolId(schoolId) ?? cleanSchoolId(lezione.school_id))
         _localAlunni = State(initialValue: alunniList)
         _localTipiLezioni = State(initialValue: tipiLezioniList)
         _activeEventId = State(initialValue: lezione.id)
@@ -1079,12 +1081,37 @@ struct ModalEventoDialog: View {
         .tint(Color(hex: 0xF59E0B))
     }
     
+    // MARK: - Risoluzione Blindata school_id (con fallback da docenti)
+    func resolveSchoolIdIfNeeded() async -> String? {
+        if let existing = effectiveSchoolId {
+            if resolvedSchoolId == nil { resolvedSchoolId = existing }
+            return existing
+        }
+        guard let docId = lezione.docente_id, !docId.isEmpty else { return nil }
+        do {
+            let rows: [DocenteSchoolIdRef] = try await supabase.from("docenti")
+                .select("school_id")
+                .eq("id", value: docId)
+                .execute()
+                .value
+            if let sid = cleanSchoolId(rows.first?.school_id) {
+                resolvedSchoolId = sid
+                return sid
+            }
+        } catch {
+            print("Errore fallback school_id docente: \(error)")
+        }
+        return nil
+    }
+    
     // MARK: - Caricamento Iniziale Protetto (eseguito una sola volta)
     func setupInitialDataOnce() async {
         guard !hasInitialized else { return }
         hasInitialized = true
         loadingInitData = true
         defer { loadingInitData = false }
+        
+        let currentSchoolId = await resolveSchoolIdIfNeeded()
         
         // 1. Verifica / carica gli alunni associati al docente corrente
         if let docId = lezione.docente_id, !docId.isEmpty {
@@ -1112,7 +1139,7 @@ struct ModalEventoDialog: View {
         }
         
         // 2. Verifica / carica i tipi lezione abilitati per il docente (identico a ModalEvento.jsx)
-        if let docId = lezione.docente_id, !docId.isEmpty, let sid = effectiveSchoolId {
+        if let docId = lezione.docente_id, !docId.isEmpty, let sid = currentSchoolId {
             do {
                 let competenze: [CompetenzaRef] = try await supabase.from("docenti_tipi_lezioni")
                     .select("tipo_lezione_id")
@@ -1147,7 +1174,7 @@ struct ModalEventoDialog: View {
         // 3. Carica elenco docenti della scuola (per Supplenza e Codocenza)
         do {
             var docQuery = supabase.from("docenti").select("id, nome, cognome, stato")
-            if let sid = effectiveSchoolId { docQuery = docQuery.eq("school_id", value: sid) }
+            if let sid = currentSchoolId { docQuery = docQuery.eq("school_id", value: sid) }
             let docs: [DocenteRef] = try await docQuery.execute().value
             tuttiDocenti = docs.sorted {
                 let cmp = $0.cognome.localizedCaseInsensitiveCompare($1.cognome)
@@ -1162,7 +1189,7 @@ struct ModalEventoDialog: View {
         // 4. Anno accademico corrente e data_fine per ricorrenze
         do {
             var aaQuery = supabase.from("anni_accademici").select().eq("is_current", value: true)
-            if let sid = effectiveSchoolId { aaQuery = aaQuery.eq("school_id", value: sid) }
+            if let sid = currentSchoolId { aaQuery = aaQuery.eq("school_id", value: sid) }
             let aaList: [AnnoAccademico] = try await aaQuery.execute().value
             let aa = aaList.first
             
@@ -1385,6 +1412,13 @@ struct ModalEventoDialog: View {
         showPastWarning = false
         showRecurrencePrompt = false
         
+        let finalSchoolId = await resolveSchoolIdIfNeeded()
+        if !isEdit && finalSchoolId == nil {
+            saving = false
+            errorMsg = "Impossibile determinare la scuola associata al docente. Riprova o effettua nuovamente il login."
+            return
+        }
+        
         let alunniSelezionati: [String?] = isTutor
             ? [nil]
             : ((!isEdit && isCollettiva) ? Array(selectedAlunniIds) : [selectedAlunnoId])
@@ -1401,7 +1435,7 @@ struct ModalEventoDialog: View {
             if isEdit, let targetId = activeEventId {
                 if mode == "future", let recGroupId = activeRecurrenceGroupId {
                     let futurePayload = RegistroFutureUpdate(
-                        school_id: effectiveSchoolId,
+                        school_id: finalSchoolId,
                         docente_id: baseDocenteId,
                         docente_sostituito_id: baseDocSostituito,
                         tipo_lezione_id: selectedTipoId,
@@ -1423,7 +1457,7 @@ struct ModalEventoDialog: View {
                 } else {
                     let updatePayload = RegistroInsertUpdate(
                         id: targetId,
-                        school_id: effectiveSchoolId,
+                        school_id: finalSchoolId,
                         docente_id: baseDocenteId,
                         docente_sostituito_id: baseDocSostituito,
                         tipo_lezione_id: selectedTipoId,
@@ -1447,15 +1481,15 @@ struct ModalEventoDialog: View {
                 var payloads: [RegistroInsertUpdate] = []
                 for alId in alunniSelezionati {
                     if isRecurring, let endDate = dataFineCalculated {
-                        let newGroupId = UUID().uuidString
+                        let newGroupId = UUID().uuidString.lowercased()
                         var currDate = Calendar.current.startOfDay(for: dataLezione)
                         let endDay = Calendar.current.startOfDay(for: endDate)
                         let daysStep = recurrenceType == "biweekly" ? 14 : 7
                         
                         while currDate <= endDay {
                             payloads.append(RegistroInsertUpdate(
-                                id: UUID().uuidString,
-                                school_id: effectiveSchoolId,
+                                id: UUID().uuidString.lowercased(),
+                                school_id: finalSchoolId,
                                 docente_id: baseDocenteId,
                                 docente_sostituito_id: baseDocSostituito,
                                 tipo_lezione_id: selectedTipoId,
@@ -1475,8 +1509,8 @@ struct ModalEventoDialog: View {
                         }
                     } else {
                         payloads.append(RegistroInsertUpdate(
-                            id: UUID().uuidString,
-                            school_id: effectiveSchoolId,
+                            id: UUID().uuidString.lowercased(),
+                            school_id: finalSchoolId,
                             docente_id: baseDocenteId,
                             docente_sostituito_id: baseDocSostituito,
                             tipo_lezione_id: selectedTipoId,

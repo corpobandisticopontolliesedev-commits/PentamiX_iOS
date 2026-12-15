@@ -6,6 +6,10 @@ struct UtenteLoggato: Codable {
     let school_id: String?
 }
 
+struct DocenteSchoolIdRef: Codable {
+    let school_id: String?
+}
+
 struct AlunnoProfilo: Codable {
     let data_nascita: String?
     let anno_scheda_firmata: String?
@@ -328,7 +332,7 @@ struct SyncAlunnoAuthParams: Encodable {
     }
 }
 
-// MARK: - Modelli di Inserimento / Aggiornamento (con null espliciti)
+// MARK: - Modelli di Inserimento / Aggiornamento (con null espliciti, mai su school_id)
 struct RegistroInsertUpdate: Encodable {
     let id: String?
     let school_id: String?
@@ -364,7 +368,7 @@ struct RegistroInsertUpdate: Encodable {
         recurrence_group_id: String?
     ) {
         self.id = id
-        self.school_id = school_id
+        self.school_id = cleanSchoolId(school_id)
         self.docente_id = docente_id
         self.docente_sostituito_id = docente_sostituito_id
         self.tipo_lezione_id = tipo_lezione_id
@@ -389,7 +393,8 @@ struct RegistroInsertUpdate: Encodable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         if let v = id { try c.encode(v, forKey: .id) }
-        if let v = school_id { try c.encode(v, forKey: .school_id) } else { try c.encodeNil(forKey: .school_id) }
+        // Mai codificare null su school_id: in UPDATE preserva il valore esistente, in INSERT evita orfani espliciti
+        if let v = cleanSchoolId(school_id) { try c.encode(v, forKey: .school_id) }
         if let v = docente_id { try c.encode(v, forKey: .docente_id) } else { try c.encodeNil(forKey: .docente_id) }
         if let v = docente_sostituito_id { try c.encode(v, forKey: .docente_sostituito_id) } else { try c.encodeNil(forKey: .docente_sostituito_id) }
         if let v = tipo_lezione_id { try c.encode(v, forKey: .tipo_lezione_id) } else { try c.encodeNil(forKey: .tipo_lezione_id) }
@@ -428,7 +433,7 @@ struct RegistroFutureUpdate: Encodable {
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        if let v = school_id { try c.encode(v, forKey: .school_id) } else { try c.encodeNil(forKey: .school_id) }
+        if let v = cleanSchoolId(school_id) { try c.encode(v, forKey: .school_id) }
         if let v = docente_id { try c.encode(v, forKey: .docente_id) } else { try c.encodeNil(forKey: .docente_id) }
         if let v = docente_sostituito_id { try c.encode(v, forKey: .docente_sostituito_id) } else { try c.encodeNil(forKey: .docente_sostituito_id) }
         if let v = tipo_lezione_id { try c.encode(v, forKey: .tipo_lezione_id) } else { try c.encodeNil(forKey: .tipo_lezione_id) }
@@ -490,7 +495,7 @@ struct NuovoAlunnoInsert: Encodable {
         self.email = email
         self.cellulare = cellulare
         self.stato = stato
-        self.school_id = school_id
+        self.school_id = cleanSchoolId(school_id)
         self.indirizzo = indirizzo
         self.numero_civico = numero_civico
         self.cap = cap
@@ -604,7 +609,7 @@ struct ReferenteInsertUpdate: Encodable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(alunno_id, forKey: .alunno_id)
-        if let v = school_id { try c.encode(v, forKey: .school_id) } else { try c.encodeNil(forKey: .school_id) }
+        if let v = cleanSchoolId(school_id) { try c.encode(v, forKey: .school_id) }
         try c.encode(ruolo, forKey: .ruolo)
         if let v = nome { try c.encode(v, forKey: .nome) } else { try c.encodeNil(forKey: .nome) }
         if let v = cognome { try c.encode(v, forKey: .cognome) } else { try c.encodeNil(forKey: .cognome) }
@@ -622,7 +627,7 @@ struct AssociazioneInsert: Codable {
     init(alunno_id: String, docente_id: String, school_id: String? = nil) {
         self.alunno_id = alunno_id
         self.docente_id = docente_id
-        self.school_id = school_id
+        self.school_id = cleanSchoolId(school_id)
     }
 }
 
@@ -662,6 +667,13 @@ struct MeseCompenso: Identifiable {
 }
 
 // MARK: - Funzioni di Formattazione e Costanti Globali
+
+func cleanSchoolId(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        return nil
+    }
+    return trimmed
+}
 
 func getCurrentAcademicYear() -> String {
     let cal = Calendar.current

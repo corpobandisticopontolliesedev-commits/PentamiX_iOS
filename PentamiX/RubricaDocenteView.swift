@@ -356,7 +356,7 @@ struct RubricaDocenteView: View {
         loading = true
         do {
             var aaQuery = supabase.from("anni_accademici").select().eq("is_current", value: true)
-            if let sid = schoolId { aaQuery = aaQuery.eq("school_id", value: sid) }
+            if let sid = cleanSchoolId(schoolId) { aaQuery = aaQuery.eq("school_id", value: sid) }
             let aaList: [AnnoAccademico] = try await aaQuery.execute().value
             if let currentAA = aaList.first {
                 annoAccademicoCorrente = currentAA.anno
@@ -400,6 +400,7 @@ struct ModalAlunnoDocenteView: View {
     // Tab in creazione: "search" vs "form"
     @State private var activeTab: String
     @State private var isEditing: Bool
+    @State private var resolvedSchoolId: String?
     
     // Ricerca esistente
     @State private var searchQuery = ""
@@ -480,6 +481,7 @@ struct ModalAlunnoDocenteView: View {
         
         _activeTab = State(initialValue: alunnoIniziale != nil ? "form" : "search")
         _isEditing = State(initialValue: alunnoIniziale == nil)
+        _resolvedSchoolId = State(initialValue: cleanSchoolId(alunnoIniziale?.school_id) ?? cleanSchoolId(schoolId))
     }
     
     var body: some View {
@@ -587,6 +589,31 @@ struct ModalAlunnoDocenteView: View {
         if activeTab == "search" { return "Gestione Alunno" }
         if !isEditMode { return "Nuovo Alunno" }
         return isEditing ? "Modifica Alunno" : "Dettaglio Alunno"
+    }
+    
+    // MARK: - Risoluzione Blindata school_id (con fallback da docenti)
+    func resolveSchoolIdIfNeeded() async -> String? {
+        if let existing = cleanSchoolId(loadedOriginalAlunno?.school_id)
+            ?? cleanSchoolId(resolvedSchoolId)
+            ?? cleanSchoolId(schoolId) {
+            if resolvedSchoolId == nil { resolvedSchoolId = existing }
+            return existing
+        }
+        guard !docenteId.isEmpty else { return nil }
+        do {
+            let rows: [DocenteSchoolIdRef] = try await supabase.from("docenti")
+                .select("school_id")
+                .eq("id", value: docenteId)
+                .execute()
+                .value
+            if let sid = cleanSchoolId(rows.first?.school_id) {
+                resolvedSchoolId = sid
+                return sid
+            }
+        } catch {
+            print("Errore fallback school_id docente in Rubrica: \(error)")
+        }
+        return nil
     }
     
     // MARK: - Tab Cerca Esistente
@@ -905,6 +932,9 @@ struct ModalAlunnoDocenteView: View {
     // MARK: - Popolamento Form
     func populateForm(from a: AlunnoDettaglio) {
         loadedOriginalAlunno = a
+        if let sid = cleanSchoolId(a.school_id) {
+            resolvedSchoolId = sid
+        }
         alunnoId = a.id
         nome = a.nome
         cognome = a.cognome
@@ -963,11 +993,12 @@ struct ModalAlunnoDocenteView: View {
         searching = true
         searchError = nil
         do {
+            let searchSchoolId = await resolveSchoolIdIfNeeded()
             let terms = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
             var query = supabase.from("alunni")
                 .select("*, alunni_referenti(*), associazioni(docente_id, docenti(id, nome, cognome, strumento, stato))")
             
-            if let sid = schoolId {
+            if let sid = searchSchoolId {
                 query = query.eq("school_id", value: sid)
             }
             
@@ -1027,6 +1058,13 @@ struct ModalAlunnoDocenteView: View {
         saving = true
         defer { saving = false }
         
+        let effectiveSchoolId = await resolveSchoolIdIfNeeded()
+        if alunnoId == nil && effectiveSchoolId == nil {
+            errorTitle = "Errore Salvataggio"
+            errorMsg = "Impossibile determinare la scuola associata al docente. Riprova o effettua nuovamente il login."
+            return
+        }
+        
         let cleanNome = nome.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanCognome = cognome.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanEmail = nonEmpty(email)
@@ -1040,7 +1078,6 @@ struct ModalAlunnoDocenteView: View {
         let cleanDataNascita = hasDataNascita ? dfQuery.string(from: dataNascita) : nil
         let cleanLuogoNascita = nonEmpty(luogoNascita)
         let cleanProvNascita = nonEmpty(provNascita)?.uppercased()
-        let effectiveSchoolId = loadedOriginalAlunno?.school_id ?? schoolId
         
         do {
             let savedAlunno: AlunnoDettaglio
@@ -1113,34 +1150,36 @@ struct ModalAlunnoDocenteView: View {
                 savedAlunno = created
             }
             
+            let finalSchoolId = cleanSchoolId(savedAlunno.school_id) ?? effectiveSchoolId
+            
             // 1. Sync alunni_referenti con UPSERT preservando utente_id
-            try await syncReferenti(alunnoId: savedAlunno.id, schoolId: effectiveSchoolId)
+            try await syncReferenti(alunnoId: savedAlunno.id, schoolId: finalSchoolId)
             
             // 2. Collegamento eventuale utente esistente
-                        if let uid = targetUserIdToLink {
-                            do {
-                                _ = try await supabase.from("utenti")
-                                    .update(UtenteLinkAlunnoUpdate(link_alunno_id: savedAlunno.id))
-                                    .eq("id", value: uid)
-                                    .execute()
-                            } catch {
-                                print("Errore collegamento utente esistente: \(error)")
-                            }
-                        }
-                        
-                        // 3. Sincronizzazione credenziali Auth (RPC sync_alunno_auth)
-                        let rpcParams = SyncAlunnoAuthParams(
-                            p_alunno_id: savedAlunno.id,
-                            p_nuova_email: cleanEmail,
-                            p_nuova_password: loadedOriginalAlunno?.numero_tessera,
-                            p_nuovo_stato: stato,
-                            p_nome_esteso: "\(cleanCognome) \(cleanNome)"
-                        )
-                        do {
-                            _ = try await supabase.rpc("sync_alunno_auth", params: rpcParams).execute()
-                        } catch {
-                            print("Errore durante la sincronizzazione delle credenziali di accesso: \(error)")
-                        }
+            if let uid = targetUserIdToLink {
+                do {
+                    _ = try await supabase.from("utenti")
+                        .update(UtenteLinkAlunnoUpdate(link_alunno_id: savedAlunno.id))
+                        .eq("id", value: uid)
+                        .execute()
+                } catch {
+                    print("Errore collegamento utente esistente: \(error)")
+                }
+            }
+            
+            // 3. Sincronizzazione credenziali Auth (RPC sync_alunno_auth)
+            let rpcParams = SyncAlunnoAuthParams(
+                p_alunno_id: savedAlunno.id,
+                p_nuova_email: cleanEmail,
+                p_nuova_password: loadedOriginalAlunno?.numero_tessera,
+                p_nuovo_stato: stato,
+                p_nome_esteso: "\(cleanCognome) \(cleanNome)"
+            )
+            do {
+                _ = try await supabase.rpc("sync_alunno_auth", params: rpcParams).execute()
+            } catch {
+                print("Errore durante la sincronizzazione delle credenziali di accesso: \(error)")
+            }
             
             // 4. Associazione col docente corrente (con school_id, senza toccare gli altri docenti)
             let existingAssoc: [AssociazioneDocenteReadOnly] = (try? await supabase.from("associazioni")
@@ -1151,7 +1190,7 @@ struct ModalAlunnoDocenteView: View {
                 .value) ?? []
             if existingAssoc.isEmpty {
                 try await supabase.from("associazioni")
-                    .insert(AssociazioneInsert(alunno_id: savedAlunno.id, docente_id: docenteId, school_id: effectiveSchoolId))
+                    .insert(AssociazioneInsert(alunno_id: savedAlunno.id, docente_id: docenteId, school_id: finalSchoolId))
                     .execute()
             }
             

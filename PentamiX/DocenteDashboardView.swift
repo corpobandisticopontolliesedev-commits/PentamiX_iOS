@@ -172,9 +172,10 @@ struct DocenteDashboardView: View {
         loading = true
         do {
             let user = try await supabase.auth.session.user
+            let authUserId = user.id.uuidString.lowercased()
             let profili: [DDUtenteDashboardData] = try await supabase.from("utenti")
                 .select("id, ruolo, school_id, link_docente_id, link_alunno_id")
-                .eq("id", value: user.id.uuidString)
+                .eq("id", value: authUserId)
                 .execute()
                 .value
             
@@ -194,7 +195,7 @@ struct DocenteDashboardView: View {
             
             let ponte: [DDUtentePonteData] = (try? await supabase.from("utenti_alunni")
                 .select("alunno_id")
-                .eq("utente_id", value: user.id.uuidString)
+                .eq("utente_id", value: authUserId)
                 .execute()
                 .value) ?? []
                 
@@ -205,8 +206,23 @@ struct DocenteDashboardView: View {
             self.activeUserProfiles = ruoliList
             
             // Assicuriamoci che l'utente sia un docente per caricare questa dashboard
-            guard let currentDocenteId = profilo.link_docente_id,
-                  let currentSchoolId = profilo.school_id else {
+            guard let currentDocenteId = profilo.link_docente_id, !currentDocenteId.isEmpty else {
+                loading = false
+                return
+            }
+            
+            // Risoluzione blindata di school_id (da utenti, con fallback automatico da docenti)
+            var resolvedSchoolId = cleanSchoolId(profilo.school_id)
+            if resolvedSchoolId == nil {
+                let docRows: [DocenteSchoolIdRef] = (try? await supabase.from("docenti")
+                    .select("school_id")
+                    .eq("id", value: currentDocenteId)
+                    .execute()
+                    .value) ?? []
+                resolvedSchoolId = cleanSchoolId(docRows.first?.school_id)
+            }
+            
+            guard let currentSchoolId = resolvedSchoolId else {
                 loading = false
                 return
             }
@@ -366,9 +382,10 @@ struct CompensiDocenteView: View {
     
     func fetchAnniAccademici() async {
         let fallbackAnno = getCurrentAcademicYear()
+        let cleanedSchoolId = cleanSchoolId(schoolId)
         do {
             var query = supabase.from("anni_accademici").select()
-            if let sid = schoolId { query = query.eq("school_id", value: sid) }
+            if let sid = cleanedSchoolId { query = query.eq("school_id", value: sid) }
             let aa: [AnnoAccademico] = try await query.execute().value
             
             var unique = [String: AnnoAccademico]()
@@ -386,7 +403,7 @@ struct CompensiDocenteView: View {
             let startY = parts.first.map(String.init) ?? "\(Calendar.current.component(.year, from: Date()))"
             let endY = parts.last.map(String.init) ?? "\(Calendar.current.component(.year, from: Date()) + 1)"
             self.filtroAnno = fallbackAnno
-            self.anniAccademici = [AnnoAccademico(anno: fallbackAnno, data_inizio: "\(startY)-09-01", data_fine: "\(endY)-08-31", is_current: true, school_id: schoolId)]
+            self.anniAccademici = [AnnoAccademico(anno: fallbackAnno, data_inizio: "\(startY)-09-01", data_fine: "\(endY)-08-31", is_current: true, school_id: cleanedSchoolId)]
         }
     }
     
@@ -400,18 +417,20 @@ struct CompensiDocenteView: View {
                 let startYear = String(anniParts[0])
                 let endYear = String(anniParts[1])
                 let startDate = "\(startYear)-09-01"
-                let endDate = "\(endYear)-08-31"
+                let nextAcademicYearStart = "\(endYear)-09-01"
                 
-                let datiGrezzi: [CompensoRecord] = try await supabase.from("view_calcolo_compensi")
+                let datiValidi: [CompensoRecord] = try await supabase.from("view_calcolo_compensi")
                     .select("docente_id, data_lezione, ora_inizio, durata_minuti, importo_compenso, tipo_lezione_id, stato_lezione, modalita, tipo_lezione, alunno_nome, alunno_cognome")
                     .eq("docente_id", value: docenteId)
                     .eq("contabilizza_docente", value: true)
+                    .in("stato_lezione", values: ["Svolta", "Alunno Assente"])
                     .gte("data_lezione", value: startDate)
-                    .lte("data_lezione", value: endDate)
+                    .lt("data_lezione", value: nextAcademicYearStart)
+                    .order("data_lezione", ascending: true)
+                    .order("ora_inizio", ascending: true)
+                    .limit(10000)
                     .execute()
                     .value
-                    
-                let datiValidi = datiGrezzi.filter { $0.stato_lezione == "Svolta" || $0.stato_lezione == "Alunno Assente" }
                 
                 var mappaMesi: [Int: MeseCompenso] = [:]
                 for (num, nome) in mesiStandardNomi {
